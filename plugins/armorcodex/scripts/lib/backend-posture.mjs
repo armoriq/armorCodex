@@ -4,6 +4,7 @@ import { buildAuthHeaders, normalizeToolName, postJson } from "./common.mjs";
 import { readJson, writeJson } from "./fs-store.mjs";
 import { loginCommand } from "./reach.mjs";
 import { leaveOrgMonitor } from "./org-mode.mjs";
+import { auditLogin, createAuditWal } from "./audit-wal.mjs";
 
 export const BACKEND_UNREACHABLE = "backend_unreachable";
 export const KEY_REJECTED = "key_rejected";
@@ -77,6 +78,9 @@ export async function probeBackend(config) {
       POSTURE_TIMEOUT_MS
     );
     state = classifyStatus(response.status);
+    if (response.status >= 200 && response.status < 300) {
+      await createAuditWal({ dataDir: config.dataDir, config }).authenticationSucceeded(auditLogin(config));
+    }
   } catch {
     state = "unreachable";
   }
