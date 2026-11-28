@@ -428,3 +428,29 @@ test("ARMORCODEX_POLICY_V2=false turns organization policy off without a request
   assert.equal(await decideV2(await config(server.url, { policyV2Enabled: false }), "apply_patch", {}), null);
   assert.equal(server.requests.length, 0);
 });
+
+test("a workspace files floor applies to direct files and literal shell operands", async (t) => {
+  const folder = {
+    ...FLOOR.document.statements[0],
+    id: "local-folder",
+    match: { capability: "files" },
+    conditions: [{ field: "path", op: "glob", value: "fixture/private/**" }],
+    provenance: { layer: "floor", source: "yaml", ruleKey: "files", variant: 0 },
+  };
+  const entry = { ...FLOOR, document: { ...FLOOR.document, statements: [folder] } };
+  const fake = await backend(serveBundle(withPolicies([entry])));
+  t.after(() => fake.close());
+  const cfg = await config(fake.url);
+  const cwd = "/workspace";
+  const pre = (tool_name, tool_input, configuration = cfg) =>
+    handlePreToolUse({ hook_event_name: "PreToolUse", session_id: "s-folder", tool_name, tool_input, cwd }, configuration);
+  const read = await decideV2(cfg, "Read", { file_path: path.join(cwd, "fixture/private/sample.txt") }, cwd);
+  assert.equal(read.verdict, "block");
+  assert.equal(read.ruleId, "files#0");
+  const input = { command: 'cat "private/sample.txt"', workdir: "fixture" };
+  const shell = await pre("Bash", input);
+  assert.equal(shell.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(shell.hookSpecificOutput.permissionDecisionReason, /block:files#0/);
+  assert.equal(await pre("Bash", { command: "cat fixture/public/sample.txt" }), null);
+  assert.equal(await pre("Bash", input, { ...cfg, mode: "monitor" }), null);
+});

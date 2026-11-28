@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { buildAuthHeaders, isPlainObject } from "./common.mjs";
+import { homedir } from "node:os";
+import { shellPathOperands } from "./shell-guard.mjs";
+import { buildAuthHeaders, isPlainObject, normalizeToolName } from "./common.mjs";
 import { classifyStatus, recordBackendOutcome } from "./backend-posture.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 import { sdkModule, sdkPeer } from "./sdk.mjs";
@@ -90,7 +92,7 @@ function knownTools(agent, { tool, mcpServer }) {
   return owned.length ? owned : named;
 }
 
-function callInputs(agent, { tool, mcpServer, args, userEmail }) {
+function callInputs(agent, { tool, mcpServer, args, userEmail, workspace }) {
   const base = {
     tool,
     arguments: args,
@@ -103,8 +105,52 @@ function callInputs(agent, { tool, mcpServer, args, userEmail }) {
     base.member = { email: userEmail, ...(known ? { membershipId: known.membershipId } : {}) };
   }
   const known = knownTools(agent, { tool, mcpServer });
-  if (!known.length) return [base];
-  return known.map((t) => ({ ...base, schemaHash: t.schemaHash, capabilities: t.capabilities }));
+  const inputs = known.length
+    ? known.map((t) => ({ ...base, schemaHash: t.schemaHash, capabilities: t.capabilities }))
+    : [base];
+  return inputs.flatMap((input) => fileInputs(input, mcpServer, workspace));
+}
+
+function fileFacts(file, cwd, workspace) {
+  const home = homedir();
+  const expanded = file === "~" || file.startsWith("~/") ? home + file.slice(1) : file;
+  const absolute = path.isAbsolute(expanded)
+    ? path.normalize(expanded)
+    : cwd ? path.resolve(cwd, expanded) : null;
+  if (!absolute) return [{ path: path.normalize(file) }];
+  const relative = workspace ? path.relative(workspace, absolute) : null;
+  const inside = relative !== null && relative !== ".." && !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative);
+  const names = new Set([absolute]);
+  if (inside && relative) names.add(relative);
+  if (absolute === home || absolute.startsWith(home + path.sep)) names.add(`~${absolute.slice(home.length)}`);
+  return [...names].map((name) => ({
+    path: name,
+    ...(relative === null ? {} : { withinWorkspace: inside }),
+  }));
+}
+
+function fileInputs(input, mcpServer, workspace) {
+  if (mcpServer) return [input];
+  const args = input.arguments;
+  const direct = [args.file_path, args.filePath, args.path, args.notebook_path]
+    .find((value) => typeof value === "string" && value.length > 0);
+  const shell = normalizeToolName(input.tool) === "bash";
+  const cwd = shell && typeof args.workdir === "string"
+    ? (workspace ? path.resolve(workspace, args.workdir) : path.isAbsolute(args.workdir) ? args.workdir : undefined)
+    : workspace;
+  const paths = direct ? [direct] : shell ? shellPathOperands(Array.isArray(args.command) ? args.command.join(" ") : (args.command ?? args.cmd)).filter(
+    (value) => value.includes("/") && !value.includes("://") && !value.includes("$")
+  ) : [];
+  const capabilities = [...new Set([...(input.capabilities ?? []), "files"])];
+  return [
+    input,
+    ...paths.flatMap((file) => fileFacts(file, cwd, workspace).map((derived) => ({
+      ...input,
+      derived,
+      capabilities,
+    }))),
+  ];
 }
 
 function evaluateLayers(evaluate, inputs, bound) {
@@ -142,7 +188,7 @@ function ruleOf(evaluation) {
  * same evaluator conmap uses. Returns null when no v2 policy applies, so the
  * caller falls back to the local armor.policy.v1 file.
  */
-export async function decideV2(config, toolName, toolArgs) {
+export async function decideV2(config, toolName, toolArgs, workspace) {
   if (config.policyV2Enabled === false || !config.apiKey || !config.backendEndpoint) return null;
   const { state, outcome } = await currentBundle(config);
   if (state.status !== "current") {
@@ -160,7 +206,7 @@ export async function decideV2(config, toolName, toolArgs) {
   const entries = bundleEntries(agent);
   const active = layered(entries, "active");
   const shadows = entries.filter((e) => e.status === "shadow");
-  const call = { ...mcpCall(toolName), args: isPlainObject(toolArgs) ? toolArgs : {}, userEmail: config.userEmail };
+  const call = { ...mcpCall(toolName), args: isPlainObject(toolArgs) ? toolArgs : {}, userEmail: config.userEmail, workspace };
   const reviewHold = knownTools(agent, call).some(
     (tool) => tool.reviewRequired === true && (!call.mcpServer || tool.server === call.mcpServer)
   )
