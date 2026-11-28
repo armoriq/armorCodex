@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { buildAuthHeaders, isPlainObject } from "./common.mjs";
+import { homedir } from "node:os";
+import { shellPathOperands } from "./shell-guard.mjs";
+import { buildAuthHeaders, isPlainObject, normalizeToolName } from "./common.mjs";
 import { classifyStatus, recordBackendOutcome } from "./backend-posture.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 import { sdkModule, sdkPeer } from "./sdk.mjs";
@@ -84,7 +86,13 @@ export function mcpCall(toolName) {
   return match ? { tool: match[2], mcpServer: match[1] } : { tool: toolName, mcpServer: undefined };
 }
 
-function callInputs(agent, { tool, mcpServer, args, userEmail }) {
+function knownTools(agent, { tool, mcpServer }) {
+  const named = (agent.tools || []).filter((t) => t.name === tool || t.qualifiedName === tool);
+  const owned = mcpServer ? named.filter((t) => t.server === mcpServer) : [];
+  return owned.length ? owned : named;
+}
+
+function callInputs(agent, { tool, mcpServer, args, userEmail, workspace }) {
   const base = {
     tool,
     arguments: args,
@@ -96,11 +104,53 @@ function callInputs(agent, { tool, mcpServer, args, userEmail }) {
     const known = (agent.members || []).find((m) => m.email === userEmail.trim().toLowerCase());
     base.member = { email: userEmail, ...(known ? { membershipId: known.membershipId } : {}) };
   }
-  const named = (agent.tools || []).filter((t) => t.name === tool || t.qualifiedName === tool);
-  const owned = mcpServer ? named.filter((t) => t.server === mcpServer) : [];
-  const known = owned.length ? owned : named;
-  if (!known.length) return [base];
-  return known.map((t) => ({ ...base, schemaHash: t.schemaHash, capabilities: t.capabilities }));
+  const known = knownTools(agent, { tool, mcpServer });
+  const inputs = known.length
+    ? known.map((t) => ({ ...base, schemaHash: t.schemaHash, capabilities: t.capabilities }))
+    : [base];
+  return inputs.flatMap((input) => fileInputs(input, mcpServer, workspace));
+}
+
+function fileFacts(file, cwd, workspace) {
+  const home = homedir();
+  const expanded = file === "~" || file.startsWith("~/") ? home + file.slice(1) : file;
+  const absolute = path.isAbsolute(expanded)
+    ? path.normalize(expanded)
+    : cwd ? path.resolve(cwd, expanded) : null;
+  if (!absolute) return [{ path: path.normalize(file) }];
+  const relative = workspace ? path.relative(workspace, absolute) : null;
+  const inside = relative !== null && relative !== ".." && !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative);
+  const names = new Set([absolute]);
+  if (inside && relative) names.add(relative);
+  if (absolute === home || absolute.startsWith(home + path.sep)) names.add(`~${absolute.slice(home.length)}`);
+  return [...names].map((name) => ({
+    path: name,
+    ...(relative === null ? {} : { withinWorkspace: inside }),
+  }));
+}
+
+function fileInputs(input, mcpServer, workspace) {
+  if (mcpServer) return [input];
+  const args = input.arguments;
+  const direct = [args.file_path, args.filePath, args.path, args.notebook_path]
+    .find((value) => typeof value === "string" && value.length > 0);
+  const shell = normalizeToolName(input.tool) === "bash";
+  const cwd = shell && typeof args.workdir === "string"
+    ? (workspace ? path.resolve(workspace, args.workdir) : path.isAbsolute(args.workdir) ? args.workdir : undefined)
+    : workspace;
+  const paths = direct ? [direct] : shell ? shellPathOperands(Array.isArray(args.command) ? args.command.join(" ") : (args.command ?? args.cmd)).filter(
+    (value) => value.includes("/") && !value.includes("://") && !value.includes("$")
+  ) : [];
+  const capabilities = [...new Set([...(input.capabilities ?? []), "files"])];
+  return [
+    input,
+    ...paths.flatMap((file) => fileFacts(file, cwd, workspace).map((derived) => ({
+      ...input,
+      derived,
+      capabilities,
+    }))),
+  ];
 }
 
 function evaluateLayers(evaluate, inputs, bound) {
@@ -138,7 +188,7 @@ function ruleOf(evaluation) {
  * same evaluator conmap uses. Returns null when no v2 policy applies, so the
  * caller falls back to the local armor.policy.v1 file.
  */
-export async function decideV2(config, toolName, toolArgs) {
+export async function decideV2(config, toolName, toolArgs, workspace) {
   if (config.policyV2Enabled === false || !config.apiKey || !config.backendEndpoint) return null;
   const { state, outcome } = await currentBundle(config);
   if (state.status !== "current") {
@@ -156,19 +206,27 @@ export async function decideV2(config, toolName, toolArgs) {
   const entries = bundleEntries(agent);
   const active = layered(entries, "active");
   const shadows = entries.filter((e) => e.status === "shadow");
+  const call = { ...mcpCall(toolName), args: isPlainObject(toolArgs) ? toolArgs : {}, userEmail: config.userEmail, workspace };
+  const reviewHold = knownTools(agent, call).some(
+    (tool) => tool.reviewRequired === true && (!call.mcpServer || tool.server === call.mcpServer)
+  )
+    ? { verdict: "hold", reason: "hold:mcp_server.review_required", ruleId: "mcp_server.review_required" }
+    : null;
   if (!active.floor && !active.agent && !shadows.length) {
-    return agent.inactive ? { verdict: "block", reason: "agent_inactive" } : null;
+    return agent.inactive ? { verdict: "block", reason: "agent_inactive" } : reviewHold;
   }
 
   const { evaluate } = sdkPeer("@armoriq/policy-ir");
-  const call = { ...mcpCall(toolName), args: isPlainObject(toolArgs) ? toolArgs : {}, userEmail: config.userEmail };
   const inputs = callInputs(agent, call);
 
   const shadow = shadows.flatMap((entry) => {
     const layers = { ...active, [entry.targetType === "org" ? "floor" : "agent"]: entry };
     try {
       const evaluation = evaluateLayers(evaluate, inputs, boundOf(layers));
-      return [{ policy_id: entry.policyId, policy_name: entry.name, verdict: evaluation.verdict, rule_id: ruleOf(evaluation) }];
+      const decision = evaluation.verdict === "allow" && reviewHold
+        ? reviewHold
+        : { verdict: evaluation.verdict, ruleId: ruleOf(evaluation) };
+      return [{ policy_id: entry.policyId, policy_name: entry.name, verdict: decision.verdict, rule_id: decision.ruleId }];
     } catch (error) {
       process.stderr.write(`[armorcodex] shadow policy "${entry.name}" not evaluated: ${error?.message ?? error}\n`);
       return [];
@@ -176,9 +234,10 @@ export async function decideV2(config, toolName, toolArgs) {
   });
 
   if (!active.floor && !active.agent) {
-    return agent.inactive ? { verdict: "block", reason: "agent_inactive", shadow } : { verdict: null, shadow };
+    return agent.inactive ? { verdict: "block", reason: "agent_inactive", shadow } : { verdict: null, ...reviewHold, shadow };
   }
   const evaluation = evaluateLayers(evaluate, inputs, boundOf(active));
+  if (evaluation.verdict === "allow" && reviewHold) return { ...reviewHold, shadow };
   // A tools.default allow is no policy's decision, so it is not credited to one.
   const entry =
     evaluation.verdict === "allow" && !evaluation.provenance?.statementId ? undefined : decidingEntry(evaluation, active);
