@@ -3,6 +3,7 @@ import path from "node:path";
 import { buildAuthHeaders, normalizeToolName, postJson } from "./common.mjs";
 import { readJson, writeJson } from "./fs-store.mjs";
 import { loginCommand } from "./reach.mjs";
+import { leaveOrgMonitor } from "./org-mode.mjs";
 
 export const BACKEND_UNREACHABLE = "backend_unreachable";
 export const KEY_REJECTED = "key_rejected";
@@ -91,14 +92,12 @@ export async function backendPosture(config) {
 export function localOnly(config) {
   // Signed out means no workspace, so the workspace Monitor cannot turn off the local policy.
   return {
-    ...config,
+    ...leaveOrgMonitor(config),
     apiKey: "",
     keyRejected: true,
     auditEnabled: false,
     observabilityEnabled: false,
-    usageSyncEnabled: false,
-    orgMonitor: false,
-    orgMonitorNotices: false
+    usageSyncEnabled: false
   };
 }
 
