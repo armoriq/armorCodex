@@ -84,6 +84,12 @@ export function mcpCall(toolName) {
   return match ? { tool: match[2], mcpServer: match[1] } : { tool: toolName, mcpServer: undefined };
 }
 
+function knownTools(agent, { tool, mcpServer }) {
+  const named = (agent.tools || []).filter((t) => t.name === tool || t.qualifiedName === tool);
+  const owned = mcpServer ? named.filter((t) => t.server === mcpServer) : [];
+  return owned.length ? owned : named;
+}
+
 function callInputs(agent, { tool, mcpServer, args, userEmail }) {
   const base = {
     tool,
@@ -96,9 +102,7 @@ function callInputs(agent, { tool, mcpServer, args, userEmail }) {
     const known = (agent.members || []).find((m) => m.email === userEmail.trim().toLowerCase());
     base.member = { email: userEmail, ...(known ? { membershipId: known.membershipId } : {}) };
   }
-  const named = (agent.tools || []).filter((t) => t.name === tool || t.qualifiedName === tool);
-  const owned = mcpServer ? named.filter((t) => t.server === mcpServer) : [];
-  const known = owned.length ? owned : named;
+  const known = knownTools(agent, { tool, mcpServer });
   if (!known.length) return [base];
   return known.map((t) => ({ ...base, schemaHash: t.schemaHash, capabilities: t.capabilities }));
 }
@@ -156,19 +160,27 @@ export async function decideV2(config, toolName, toolArgs) {
   const entries = bundleEntries(agent);
   const active = layered(entries, "active");
   const shadows = entries.filter((e) => e.status === "shadow");
+  const call = { ...mcpCall(toolName), args: isPlainObject(toolArgs) ? toolArgs : {}, userEmail: config.userEmail };
+  const reviewHold = knownTools(agent, call).some(
+    (tool) => tool.reviewRequired === true && (!call.mcpServer || tool.server === call.mcpServer)
+  )
+    ? { verdict: "hold", reason: "hold:mcp_server.review_required", ruleId: "mcp_server.review_required" }
+    : null;
   if (!active.floor && !active.agent && !shadows.length) {
-    return agent.inactive ? { verdict: "block", reason: "agent_inactive" } : null;
+    return agent.inactive ? { verdict: "block", reason: "agent_inactive" } : reviewHold;
   }
 
   const { evaluate } = sdkPeer("@armoriq/policy-ir");
-  const call = { ...mcpCall(toolName), args: isPlainObject(toolArgs) ? toolArgs : {}, userEmail: config.userEmail };
   const inputs = callInputs(agent, call);
 
   const shadow = shadows.flatMap((entry) => {
     const layers = { ...active, [entry.targetType === "org" ? "floor" : "agent"]: entry };
     try {
       const evaluation = evaluateLayers(evaluate, inputs, boundOf(layers));
-      return [{ policy_id: entry.policyId, policy_name: entry.name, verdict: evaluation.verdict, rule_id: ruleOf(evaluation) }];
+      const decision = evaluation.verdict === "allow" && reviewHold
+        ? reviewHold
+        : { verdict: evaluation.verdict, ruleId: ruleOf(evaluation) };
+      return [{ policy_id: entry.policyId, policy_name: entry.name, verdict: decision.verdict, rule_id: decision.ruleId }];
     } catch (error) {
       process.stderr.write(`[armorcodex] shadow policy "${entry.name}" not evaluated: ${error?.message ?? error}\n`);
       return [];
@@ -176,9 +188,10 @@ export async function decideV2(config, toolName, toolArgs) {
   });
 
   if (!active.floor && !active.agent) {
-    return agent.inactive ? { verdict: "block", reason: "agent_inactive", shadow } : { verdict: null, shadow };
+    return agent.inactive ? { verdict: "block", reason: "agent_inactive", shadow } : { verdict: null, ...reviewHold, shadow };
   }
   const evaluation = evaluateLayers(evaluate, inputs, boundOf(active));
+  if (evaluation.verdict === "allow" && reviewHold) return { ...reviewHold, shadow };
   // A tools.default allow is no policy's decision, so it is not credited to one.
   const entry =
     evaluation.verdict === "allow" && !evaluation.provenance?.statementId ? undefined : decidingEntry(evaluation, active);

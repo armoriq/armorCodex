@@ -169,14 +169,14 @@ test("the local policy still blocks when v2 allows: strictest wins", async (t) =
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /ArmorCodex policy deny: p1/);
 });
 
-function holdBackend(answers) {
+function holdBackend(answers, bundle = withPolicies([FLOOR_HOLD])) {
   const calls = [];
   const handler = (req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
       const route = req.url.split("?")[0];
-      if (route === "/policy/bundles/current") return serveBundle(withPolicies([FLOOR_HOLD]))(req, res);
+      if (route === "/policy/bundles/current") return serveBundle(bundle)(req, res);
       calls.push({ route, body: body ? JSON.parse(body) : undefined, email: req.headers["x-user-email"] });
       const [status, payload] = answers[route]?.(calls) ?? [404, {}];
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
@@ -198,6 +198,59 @@ const heldBash = (sessionId, command = "date -u") => ({
   tool_use_id: "tu1",
   tool_name: "Bash",
   tool_input: { command }
+});
+
+const REVIEWED_MCP = {
+  name: "lookup_claim",
+  server: "claims",
+  qualifiedName: "mcp__claims__lookup_claim",
+  capabilities: [],
+  reviewRequired: true
+};
+
+// regression: armoriq/conmap-auto#2914
+test("a review-required MCP tool files an approval even when the active policy allows it", async (t) => {
+  let approved = false;
+  const { handler, calls } = holdBackend({
+    "/iap/sdk/enforce": () => approved
+      ? [200, { allowed: true, enforcementAction: "allow", reason: "approved_delegation", metadata: { delegationId: "d-review" } }]
+      : [200, { allowed: false, enforcementAction: "hold", reason: "hold:mcp_server.review_required" }],
+    "/delegation/my-role": () => [200, { role: "member", limit: 5 }],
+    "/delegation/request": () => [201, { delegationId: "d-review", status: "pending" }]
+  }, withPolicies(LIVE.agents[0].policies, { tools: [REVIEWED_MCP] }));
+  const server = await backend(handler);
+  t.after(server.close);
+  const cfg = await config(server.url, { userEmail: "dev@acme.test", agentId: "codex", mcpName: "codex" });
+  await withPlan(cfg, "review");
+  const call = {
+    hook_event_name: "PreToolUse",
+    session_id: "review",
+    tool_use_id: "lookup",
+    tool_name: REVIEWED_MCP.qualifiedName,
+    tool_input: {}
+  };
+  const result = await handlePreToolUse(call, cfg);
+  assert.equal(result.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(result.hookSpecificOutput.permissionDecisionReason, /Approval request d-review is waiting/);
+  assert.equal(calls.filter((call) => call.route === "/delegation/request").length, 1);
+
+  approved = true;
+  assert.equal(await handlePreToolUse(call, cfg), null);
+  assert.equal((await decideV2(cfg, REVIEWED_MCP.qualifiedName, {})).shadow[0].verdict, "hold");
+  assert.equal((await decideV2(cfg, "mcp__other__lookup_claim", {})).verdict, "allow");
+  assert.equal((await decideV2(cfg, "apply_patch", {})).verdict, "block");
+});
+
+// regression: armoriq/conmap-auto#2914
+test("a review-required MCP tool stays held without an active policy", async (t) => {
+  const server = await backend(serveBundle(withPolicies([], { tools: [REVIEWED_MCP] })));
+  t.after(server.close);
+  const cfg = await config(server.url);
+  assert.deepEqual(await decideV2(cfg, REVIEWED_MCP.qualifiedName, {}), {
+    verdict: "hold",
+    reason: "hold:mcp_server.review_required",
+    ruleId: "mcp_server.review_required"
+  });
 });
 
 test("a held call without a signed plan is stopped with the way to attach one", async (t) => {
