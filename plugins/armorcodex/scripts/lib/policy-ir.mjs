@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { shellPathOperands } from "./shell-guard.mjs";
 import {
   isMatcherSpec,
   isPlainObject,
@@ -349,7 +350,17 @@ export function evaluatePolicyDocument({ policy, toolName, toolParams, dataClass
   const matches = doc.statements.filter((statement) => {
     if (!selectorMatches(statement.action, toolName, params)) return false;
     const ctx = { toolName, params, dataClasses, warnings, statementId: statement.id, effect: statement.effect };
-    return statement.conditions.every((condition) => conditionMatches(condition, ctx));
+    if (normalizeToolName(toolName) !== "bash" ||
+        params.file_path || params.path ||
+        !statement.conditions.some((condition) => condition.field === "file.path")) {
+      return statement.conditions.every((condition) => conditionMatches(condition, ctx));
+    }
+    if (statement.effect === "permit") return false;
+    return shellPathOperands(commandText(params)).some((file_path) =>
+      statement.conditions.every((condition) =>
+        conditionMatches(condition, { ...ctx, params: { ...params, file_path } })
+      )
+    );
   });
   const forbid = matches.find((s) => s.effect === "forbid");
   if (forbid) {

@@ -253,9 +253,9 @@ function denyOrAllow(input, config, reason) {
   return shouldDeny(config) ? denyAndAudit(input, config, reason) : null;
 }
 
-async function decideV2OrBlock(config, toolName, toolInput) {
+async function decideV2OrBlock(config, toolName, toolInput, workspace) {
   try {
-    return await decideV2(config, toolName, toolInput);
+    return await decideV2(config, toolName, toolInput, workspace);
   } catch (error) {
     return { verdict: "block", reason: `policy-v2-error: ${error instanceof Error ? error.message : error}` };
   }
@@ -264,7 +264,8 @@ async function decideV2OrBlock(config, toolName, toolInput) {
 /** The org's v2 policy and the local policy file, strictest wins. */
 async function decidePolicy(input, config, toolName, toolInput, { logShadows = true } = {}) {
   // v2 rules see the raw input: sanitizeParams truncates long values a rule could miss.
-  const v2 = await decideV2OrBlock(config, toolName, input.tool_input);
+  const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
+  const v2 = await decideV2OrBlock(config, toolName, input.tool_input, cwd);
   if (logShadows && v2?.shadow?.length) {
     await logShadow(config, toolName, input.session_id, v2.shadow, v2.verdict ?? "allow");
   }
