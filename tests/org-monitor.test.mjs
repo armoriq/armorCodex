@@ -16,7 +16,7 @@ const FLOOR_HOLD = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-v2-floo
 const HOLD_BASH_BUNDLE = { ...BUNDLE, agents: [{ ...BUNDLE.agents[0], policies: [FLOOR_HOLD] }] };
 
 function startBackend(answer, { keyStatus = 200, profileStatus = 200, bundle = null } = {}) {
-  const state = { profileHeaders: [], paths: [] };
+  const state = { profileHeaders: [], paths: [], profileStatus };
   const server = http.createServer((req, res) => {
     req.resume();
     req.on("end", () => {
@@ -25,7 +25,7 @@ function startBackend(answer, { keyStatus = 200, profileStatus = 200, bundle = n
       if (route === "/policies/profiles/active") state.profileHeaders.push(req.headers);
       const [status, body] =
         route === "/policies/profiles/active"
-          ? [profileStatus, { version: 1, policy: null, ...answer }]
+          ? [state.profileStatus, { version: 1, policy: null, ...answer }]
           : route === "/iap/validate-key"
             ? [keyStatus, { userId: "user-login" }]
             : route === "/policy/bundles/current"
@@ -142,13 +142,88 @@ for (const [name, answer, extraEnv] of [
   });
 }
 
-test("a key the backend rejects is signed out, so a Quiet workspace no longer turns off the local policy", async (t) => {
+test("a key the backend rejects blocks the call and names the login command, even in a Quiet workspace", async (t) => {
   const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyStatus: 401 });
   const { pre } = await session(env);
   assert.equal(pre?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(pre.hookSpecificOutput.permissionDecisionReason, /rejected the stored key.* login --product armorcodex --backend /);
 });
 
-test("a key the backend rejects gets the local intent setting back, not the Monitor override", async (t) => {
+const modeFile = (dataDir) => path.join(dataDir, "org-mode.json");
+
+for (const [name, saved] of [
+  ["never confirmed", null],
+  ["a corrupt mode file", "{not json"],
+  ["an unknown mode value", JSON.stringify({ mode: "relaxed" })]
+]) {
+  test(`a workspace mode the server cannot confirm, with ${name}, enforces the policy`, async (t) => {
+    const { dataDir, env } = await setup(t, { enforcementMode: "shadow" }, {}, { profileStatus: 500 });
+    if (saved !== null) fs.writeFileSync(modeFile(dataDir), saved);
+    const { start, pre } = await session(env);
+    assert.equal(pre?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.match(start?.hookSpecificOutput?.additionalContext ?? "", /has not confirmed this workspace's mode, so ArmorCodex enforces the policy/);
+  });
+}
+
+test("when the server cannot answer, the last mode it confirmed still applies", async (t) => {
+  const { dataDir, backend, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
+  await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+  backend.state.profileStatus = 500;
+  const { start, pre } = await session(env);
+  assert.equal(start, null);
+  assert.equal(pre, null);
+  assert.equal(JSON.parse(fs.readFileSync(modeFile(dataDir), "utf8")).mode, "shadow");
+});
+
+test("a deleted mode file is read again from the server on the next call", async (t) => {
+  const { dataDir, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
+  await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+  fs.rmSync(modeFile(dataDir));
+  assert.equal(await hook(env, { hook_event_name: "PreToolUse", ...bash }), null);
+  assert.equal(JSON.parse(fs.readFileSync(modeFile(dataDir), "utf8")).mode, "shadow");
+});
+
+test("in a Quiet workspace the guard still stops a shell command that deletes ArmorCodex's policy file", async (t) => {
+  const { dataDir, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
+  await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+  const pre = await hook(env, {
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command: `rm ${path.join(dataDir, "policy.json")}` },
+    tool_use_id: "call_rm_1"
+  });
+  assert.equal(pre?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.ok(fs.existsSync(path.join(dataDir, "policy.json")));
+});
+
+test("each local switch that turns enforcement down is reported on the call's audit row", async (t) => {
+  const { dataDir, env } = await setup(
+    t,
+    { enforcementMode: "enforce" },
+    {
+      ARMORCODEX_MODE: "monitor",
+      ARMORCODEX_POLICY_V2: "false",
+      ARMORCODEX_MCP_DENY_BY_DEFAULT: "false",
+      ARMORCODEX_INTENT_REQUIRED: "false",
+      ARMORCODEX_VERIFY_SSL: "false"
+    }
+  );
+  fs.rmSync(path.join(dataDir, "policy.json"));
+  await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+  assert.equal(await hook(env, { hook_event_name: "PreToolUse", ...bash }), null);
+  await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
+  const [row] = walRows(dataDir);
+  assert.deepEqual(row.input.armoriq_policy.local_overrides, [
+    "ARMORCODEX_MODE=monitor",
+    "ARMORCODEX_POLICY_V2=false",
+    "ARMORCODEX_MCP_DENY_BY_DEFAULT=false",
+    "ARMORCODEX_INTENT_REQUIRED=false",
+    "ARMORCODEX_VERIFY_SSL=false",
+    "BACKEND_ENDPOINT"
+  ]);
+});
+
+test("a key the backend rejects denies a write when workspace mode was Quiet", async (t) => {
   const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyStatus: 401 });
   await hook(env, { hook_event_name: "SessionStart", source: "startup" });
   const pre = await hook(env, {
@@ -158,7 +233,7 @@ test("a key the backend rejects gets the local intent setting back, not the Moni
     tool_use_id: "call_patch_1"
   });
   assert.equal(pre?.hookSpecificOutput?.permissionDecision, "deny");
-  assert.match(pre.hookSpecificOutput.permissionDecisionReason, /plan|intent/i);
+  assert.match(pre.hookSpecificOutput.permissionDecisionReason, /rejected the stored key/);
 });
 
 // regression: #327
@@ -189,7 +264,7 @@ for (const [name, call, broken, logged] of [
 
 for (const [name, answer, cachedMode, profileStatus, decision] of [
   ["a failed fetch keeps a cached Block", { enforcementMode: "shadow" }, "enforce", 500, "deny"],
-  ["no cache and a failed fetch is Quiet", { enforcementMode: "enforce" }, null, 500, undefined]
+  ["no cache and a failed fetch enforces", { enforcementMode: "enforce" }, null, 500, "deny"]
 ]) {
   test(`the workspace mode: ${name}`, async (t) => {
     const { env } = await setup(t, answer, {}, { cachedMode, profileStatus });
