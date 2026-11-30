@@ -171,7 +171,6 @@ test("the local policy still blocks when v2 allows: strictest wins", async (t) =
 });
 
 function holdBackend(answers, bundle = withPolicies([FLOOR_HOLD])) {
-  const replies = new Map(Object.entries(answers));
   const calls = [];
   const handler = (req, res) => {
     let body = "";
@@ -180,7 +179,13 @@ function holdBackend(answers, bundle = withPolicies([FLOOR_HOLD])) {
       const route = req.url.split("?")[0];
       if (route === "/policy/bundles/current") return serveBundle(bundle)(req, res);
       calls.push({ route, body: body ? JSON.parse(body) : undefined, email: req.headers["x-user-email"] });
-      const [status, payload] = replies.get(route)?.(calls) ?? [404, {}];
+      const reply =
+        route === "/iap/sdk/enforce" ? answers["/iap/sdk/enforce"] :
+        route === "/delegation/my-role" ? answers["/delegation/my-role"] :
+        route === "/delegation/request" ? answers["/delegation/request"] :
+        route === "/delegation/d-1/status" ? answers["/delegation/d-1/status"] :
+        undefined;
+      const [status, payload] = reply?.(calls) ?? [404, {}];
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
     });
   };
