@@ -4,6 +4,10 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-11-30
+
+- Workspace v2 folder rules now cover direct file reads and shell calls that name a file path (#357).
+
 ### Added
 - Workspace Monitor. Signed in, ArmorCodex reads the mode set on the Tools Monitor page at session start and keeps it in `org-mode.json`. Quiet (the default) shows nothing in the session, asks for no plan, and lets a call the policy, plan check or outage check would stop run, recording on its audit row what Block would have done (`would_be`, `would_be_code`, `would_be_reason`). Show in chat also shows the user one line per such call. Block enforces as before. `ARMORIQ_ORG_MODE=enforce` forces Block on one machine. Requests send `X-ArmorIQ-Monitor-Aware: 1`.
 
