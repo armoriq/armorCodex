@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -6,7 +7,7 @@ import { orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
 import { sdkModule } from "./sdk.mjs";
 
 const { ARMORIQ_ENV: BUILD_ENV, ENDPOINTS } = createRequire(import.meta.url)(
-  "@armoriq/sdk-dev/dist/_build_env.js",
+  "@armoriq/sdk/dist/_build_env.js",
 );
 
 const ENV_NAMES = {
@@ -103,10 +104,25 @@ const PRODUCT = "armorcodex";
 
 function savedLogin(backend) {
   try {
-    return sdkModule("credentials").loadLoginContext({ backend, product: PRODUCT });
+    return sdkModule("credentials").loadLoginContext({ backend, product: PRODUCT }) ?? flatLogin(backend);
   } catch (error) {
     if (typeof error?.code === "string") return null;
     throw error;
+  }
+}
+
+// Logins saved by the 0.6 CLI are a flat {apiKey, orgId} file that the SDK's
+// versioned reader ignores. Production users still have them, so they keep working.
+function flatLogin(backend) {
+  if (backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend) return null;
+  try {
+    const doc = JSON.parse(readFileSync(path.join(homedir(), ".armoriq", "credentials.json"), "utf8"));
+    if (doc?.version === 2 || typeof doc?.apiKey !== "string" || !doc.apiKey) return null;
+    if (doc.product && doc.product !== PRODUCT) return null;
+    if (doc.backend !== undefined && (typeof doc.backend !== "string" || doc.backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend)) return null;
+    return { profile: { apiKey: doc.apiKey, orgId: typeof doc.orgId === "string" ? doc.orgId : "" } };
+  } catch {
+    return null;
   }
 }
 

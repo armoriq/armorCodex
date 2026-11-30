@@ -29,8 +29,8 @@ function stubTools(binDir, codexVersion = "codex-cli 0.162.0") {
 
 function saveCodexLogin(home, product = "armorcodex", backend = null) {
   const requireSdk = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
-  const { saveLoginProfile } = requireSdk("@armoriq/sdk-dev");
-  const build = requireSdk("@armoriq/sdk-dev/dist/_build_env.js");
+  const { saveLoginProfile } = requireSdk("@armoriq/sdk");
+  const build = requireSdk("@armoriq/sdk/dist/_build_env.js");
   const real = os.homedir;
   os.homedir = () => home;
   syncBuiltinESMExports();
@@ -276,7 +276,7 @@ test("a piped uninstall strips the ArmorCodex hooks even when the plugin folder 
   assert.equal(readFileSync(hooksPath, "utf8"), `${JSON.stringify(foreign, null, 4)}\n`);
 });
 
-test("an update with an old-format credentials.json reaches the login step", async (t) => {
+test("an update with an old-format credentials.json keeps using it", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "armorcodex-update-v1-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -286,15 +286,14 @@ test("an update with an old-format credentials.json reaches the login step", asy
   stubTools(binDir);
   writeFileSync(
     join(home, ".armoriq", "credentials.json"),
-    JSON.stringify({ apiKey: "ak_test_flat", product: "armorcodex", backend: "https://staging-api.armoriq.ai" }),
+    JSON.stringify({ apiKey: "ak_test_flat", product: "armorcodex", backend: "https://api.armoriq.ai" }),
   );
 
   const result = await runInstaller(root, home, binDir);
 
-  assert.match(result.stdout, /Connect to ArmorIQ/);
-  assert.match(result.stderr + result.stdout, /No TTY available for interactive login/);
-  assert.doesNotMatch(result.stdout, /ArmorCodex is up to date/);
-  assert.notEqual(result.status, 0);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /ArmorIQ login for ArmorCodex found/);
+  assert.match(result.stdout, /ArmorCodex is up to date/);
 });
 
 test("an update with an armorcodex login the plugin loads does not prompt", async (t) => {
@@ -334,7 +333,7 @@ test("an environment key cannot skip login or appear in installer instructions",
     env: { PATH: process.env.PATH, HOME: root, ARMORIQ_API_KEY: "ignored-test-key" },
   });
   assert.equal(result.status, 17, result.stderr || result.stdout);
-  assert.match(result.stdout, /armoriq-dev login --product armorcodex/);
+  assert.match(result.stdout, /armoriq login --product armorcodex/);
   assert.doesNotMatch(result.stdout, /credentials already present|ARMORIQ_API_KEY/);
   assert.doesNotMatch(installer, /ARMORIQ_API_KEY/);
 });
@@ -358,19 +357,19 @@ function runConnect(home, { prompts = "is_promptable() { return 1; }", env = {} 
   `], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, ...env } });
 }
 
-test("the installer logs in to the backend the plugin resolves, staging unless ARMORIQ_ENV says otherwise", (t) => {
+test("the installer logs in to the backend the plugin resolves, production unless ARMORIQ_ENV says otherwise", (t) => {
   const root = mkdtempSync(join(tmpdir(), "armorcodex-login-backend-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const binDir = join(root, "bin");
   mkdirSync(binDir, { recursive: true });
-  writeFileSync(join(binDir, "armoriq-dev"), "#!/bin/sh\necho \"login-args: $*\"\nexit 1\n");
-  chmodSync(join(binDir, "armoriq-dev"), 0o755);
+  writeFileSync(join(binDir, "armoriq"), "#!/bin/sh\necho \"login-args: $*\"\nexit 1\n");
+  chmodSync(join(binDir, "armoriq"), 0o755);
   const prompts = "is_promptable() { return 0; }\nprompt_yes_no() { return 0; }";
   const PATH = `${binDir}${delimiter}${process.env.PATH}`;
   for (const [env, backend] of [
-    [{}, "https://staging-api.armoriq.ai"],
-    [{ ARMORIQ_BACKEND_URL: "https://api.armoriq.ai" }, "https://staging-api.armoriq.ai"],
-    [{ ARMORIQ_ENV: "production" }, "https://api.armoriq.ai"],
+    [{}, "https://api.armoriq.ai"],
+    [{ ARMORIQ_BACKEND_URL: "https://staging-api.armoriq.ai" }, "https://api.armoriq.ai"],
+    [{ ARMORIQ_ENV: "staging" }, "https://staging-api.armoriq.ai"],
     [{ ARMORCODEX_BACKEND_ENDPOINT: "http://127.0.0.1:3000" }, "http://127.0.0.1:3000"],
   ]) {
     const result = runConnect(root, { prompts, env: { PATH, ...env } });
@@ -381,8 +380,8 @@ test("the installer logs in to the backend the plugin resolves, staging unless A
 
 test("only an armorcodex login the plugin loads skips the installer's login", (t) => {
   const requireSdk = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
-  const { saveLoginProfile } = requireSdk("@armoriq/sdk-dev");
-  const build = requireSdk("@armoriq/sdk-dev/dist/_build_env.js");
+  const { saveLoginProfile } = requireSdk("@armoriq/sdk");
+  const build = requireSdk("@armoriq/sdk/dist/_build_env.js");
   const backend = build.ENDPOINTS[build.ARMORIQ_ENV].backend;
   const homes = {};
   for (const name of ["claudeOnly", "v1", "codex"]) {
@@ -405,15 +404,15 @@ test("only an armorcodex login the plugin loads skips the installer's login", (t
   writeFileSync(join(homes.v1, ".armoriq", "credentials.json"), JSON.stringify({ apiKey: "ak_test_v1" }));
   save(homes.codex, "armorcodex");
 
-  for (const name of ["claudeOnly", "v1"]) {
+  const claudeOnly = runConnect(homes.claudeOnly);
+  assert.equal(claudeOnly.status, 17, claudeOnly.stdout + claudeOnly.stderr);
+  assert.match(claudeOnly.stdout, /armoriq login --product armorcodex/);
+  assert.doesNotMatch(claudeOnly.stdout, /already present|login for ArmorCodex found|connected/);
+  for (const name of ["v1", "codex"]) {
     const result = runConnect(homes[name]);
-    assert.equal(result.status, 17, `${name}: ${result.stdout}${result.stderr}`);
-    assert.match(result.stdout, /armoriq-dev login --product armorcodex/, name);
-    assert.doesNotMatch(result.stdout, /already present|login for ArmorCodex found|connected/, name);
+    assert.equal(result.status, 0, `${name}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stdout, /login for ArmorCodex found/, name);
   }
-  const codex = runConnect(homes.codex);
-  assert.equal(codex.status, 0, codex.stdout + codex.stderr);
-  assert.match(codex.stdout, /login for ArmorCodex found/);
 });
 
 for (const [version, message] of [
@@ -478,13 +477,13 @@ test("re-running the installer upgrades an SDK left behind in node_modules", asy
     npm_config_prefix: join(root, "npm-global"),
   };
   const sdkVersion = () =>
-    JSON.parse(readFileSync(join(plugin, "node_modules", "@armoriq", "sdk-dev", "package.json"), "utf8")).version;
+    JSON.parse(readFileSync(join(plugin, "node_modules", "@armoriq", "sdk", "package.json"), "utf8")).version;
   const locked = JSON.parse(readFileSync(join(plugin, "package-lock.json"), "utf8"))
-    .packages["node_modules/@armoriq/sdk-dev"].version;
-  const stale = "0.8.12";
+    .packages["node_modules/@armoriq/sdk"].version;
+  const stale = "0.8.23";
   assert.notEqual(locked, stale);
 
-  const seed = spawnSync("npm", ["install", "--omit=dev", "--no-save", "--no-audit", "--no-fund", `@armoriq/sdk-dev@${stale}`], {
+  const seed = spawnSync("npm", ["install", "--omit=dev", "--no-save", "--no-audit", "--no-fund", `@armoriq/sdk@${stale}`], {
     cwd: plugin,
     encoding: "utf8",
     env,
@@ -540,11 +539,11 @@ test("a curl re-run over an install left at an old commit moves it to the reques
   };
   const git = (args, cwd = upstream) =>
     run("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], cwd);
-  const stale = "0.8.12";
+  const stale = "0.8.23";
 
   git(["init", "--quiet", "-b", "main"]);
   const oldPackage = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
-  oldPackage.dependencies["@armoriq/sdk-dev"] = stale;
+  oldPackage.dependencies["@armoriq/sdk"] = stale;
   writeFileSync(join(upstreamPlugin, "package.json"), JSON.stringify(oldPackage, null, 2));
   run("npm", ["install", "--package-lock-only", "--no-audit", "--no-fund"], upstreamPlugin);
   git(["add", "-A"]);
@@ -571,10 +570,10 @@ test("a curl re-run over an install left at an old commit moves it to the reques
   assert.doesNotMatch(result.stdout, /installing LOCAL checkout/);
   assert.equal(git(["rev-parse", "HEAD"], installHome), newCommit);
   const sdk = JSON.parse(
-    readFileSync(join(installHome, "plugins", "armorcodex", "node_modules", "@armoriq", "sdk-dev", "package.json"), "utf8"),
+    readFileSync(join(installHome, "plugins", "armorcodex", "node_modules", "@armoriq", "sdk", "package.json"), "utf8"),
   );
   const locked = JSON.parse(readFileSync(join(source, "package-lock.json"), "utf8"))
-    .packages["node_modules/@armoriq/sdk-dev"].version;
+    .packages["node_modules/@armoriq/sdk"].version;
   assert.notEqual(locked, stale);
   assert.equal(sdk.version, locked);
 });
@@ -727,8 +726,8 @@ for (const [name, prompts, failingLogin] of [
     mkdirSync(join(home, ".codex"), { recursive: true });
     mkdirSync(binDir, { recursive: true });
     stubTools(binDir);
-    writeFileSync(join(binDir, "armoriq-dev"), `#!/bin/sh\necho login-called\nexit ${failingLogin ? 1 : 0}\n`);
-    chmodSync(join(binDir, "armoriq-dev"), 0o755);
+    writeFileSync(join(binDir, "armoriq"), `#!/bin/sh\necho login-called\nexit ${failingLogin ? 1 : 0}\n`);
+    chmodSync(join(binDir, "armoriq"), 0o755);
     const origin = pluginRepo(root);
     origin.commit("0.3.4");
     const installHome = join(home, ".armoriq", "armorCodex");
@@ -742,7 +741,7 @@ for (const [name, prompts, failingLogin] of [
 
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.doesNotMatch(result.stdout, /rolling back|removed plugin source|removed managed block/);
-    assert.match(result.stdout.replace(/\x1b\[[0-9;]*m/g, ""), /Run armoriq-dev login --product armorcodex --backend https:\/\/staging-api\.armoriq\.ai, then start a new Codex session/);
+    assert.match(result.stdout.replace(/\x1b\[[0-9;]*m/g, ""), /Run armoriq login --product armorcodex --backend https:\/\/api\.armoriq\.ai, then start a new Codex session/);
     assert.equal(result.stdout.includes("login-called"), failingLogin);
     const after = installed(home, installHome);
     assert.equal(after.head, latest);
