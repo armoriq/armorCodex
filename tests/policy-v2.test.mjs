@@ -1,3 +1,4 @@
+import { keyFingerprint } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -170,6 +171,7 @@ test("the local policy still blocks when v2 allows: strictest wins", async (t) =
 });
 
 function holdBackend(answers, bundle = withPolicies([FLOOR_HOLD])) {
+  const replies = new Map(Object.entries(answers));
   const calls = [];
   const handler = (req, res) => {
     let body = "";
@@ -178,7 +180,7 @@ function holdBackend(answers, bundle = withPolicies([FLOOR_HOLD])) {
       const route = req.url.split("?")[0];
       if (route === "/policy/bundles/current") return serveBundle(bundle)(req, res);
       calls.push({ route, body: body ? JSON.parse(body) : undefined, email: req.headers["x-user-email"] });
-      const [status, payload] = answers[route]?.(calls) ?? [404, {}];
+      const [status, payload] = replies.get(route)?.(calls) ?? [404, {}];
       res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(payload));
     });
   };
@@ -428,7 +430,7 @@ test("a cached bundle confirmed in the future is refetched", async (t) => {
     path.join(cfg.dataDir, "policy-bundle.json"),
     JSON.stringify({
       backend: server.url,
-      key: (await import("node:crypto")).createHash("sha256").update(cfg.apiKey).digest("hex").slice(0, 16),
+      key: keyFingerprint(cfg.apiKey, server.url),
       agentId: "armorcodex",
       entry: { agentId: "armorcodex", etag: ETAG, agent: { ...LIVE.agents[0], policies: [] }, confirmedAt: Date.now() + 365 * 864e5 }
     })

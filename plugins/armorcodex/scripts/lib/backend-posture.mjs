@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import path from "node:path";
 import { buildAuthHeaders, normalizeToolName, postJson } from "./common.mjs";
 import { readJson, writeJson } from "./fs-store.mjs";
@@ -31,7 +31,8 @@ export function toolCapability(toolName) {
 }
 
 const postureFile = (config) => path.join(config.dataDir, "backend-posture.json");
-const keyFingerprint = (apiKey) => createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
+export const keyFingerprint = (apiKey, backend) =>
+  scryptSync(apiKey, `armorcodex-cache-v2:${backend}`, 16).toString("hex");
 
 export function classifyStatus(status) {
   if (status === 401) return "signed_out";
@@ -41,11 +42,12 @@ export function classifyStatus(status) {
 
 export async function recordBackendOutcome(config, state, now = Date.now()) {
   if (!config.apiKey || !config.backendEndpoint) return;
+  const key = keyFingerprint(config.apiKey, config.backendEndpoint);
   const saved = await readJson(postureFile(config), null);
-  if (saved?.backend === config.backendEndpoint && saved.key === keyFingerprint(config.apiKey) && saved.at > now) return;
+  if (saved?.backend === config.backendEndpoint && saved.key === key && saved.at > now) return;
   await writeJson(postureFile(config), {
     backend: config.backendEndpoint,
-    key: keyFingerprint(config.apiKey),
+    key,
     state,
     at: now,
     until: now + POSTURE_TTL_MS
@@ -58,7 +60,7 @@ export async function cachedPosture(config, now = Date.now()) {
   if (
     !saved ||
     saved.backend !== config.backendEndpoint ||
-    saved.key !== keyFingerprint(config.apiKey) ||
+    saved.key !== keyFingerprint(config.apiKey, config.backendEndpoint) ||
     !(now < saved.until && saved.until <= now + 2 * POSTURE_TTL_MS)
   ) {
     return null;
