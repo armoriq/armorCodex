@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseBoolean, parseInteger, parseList } from "./common.mjs";
+import { orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
 import { sdkModule } from "./sdk.mjs";
 
 const { ARMORIQ_ENV: BUILD_ENV, ENDPOINTS } = createRequire(import.meta.url)(
@@ -103,7 +104,7 @@ const PRODUCT = "armorcodex";
 
 function savedLogin(backend) {
   try {
-    return sdkModule("credentials").loadLoginContext({ backend, product: PRODUCT }) ?? flatLogin();
+    return sdkModule("credentials").loadLoginContext({ backend, product: PRODUCT }) ?? flatLogin(backend);
   } catch (error) {
     if (typeof error?.code === "string") return null;
     throw error;
@@ -112,31 +113,50 @@ function savedLogin(backend) {
 
 // Logins saved by the 0.6 CLI are a flat {apiKey, orgId} file that the SDK's
 // versioned reader ignores. Production users still have them, so they keep working.
-function flatLogin() {
+function flatLogin(backend) {
+  if (backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend) return null;
   try {
     const doc = JSON.parse(readFileSync(path.join(homedir(), ".armoriq", "credentials.json"), "utf8"));
     if (doc?.version === 2 || typeof doc?.apiKey !== "string" || !doc.apiKey) return null;
+    if (doc.product && doc.product !== PRODUCT) return null;
+    if (doc.backend !== undefined && (typeof doc.backend !== "string" || doc.backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend)) return null;
     return { profile: { apiKey: doc.apiKey, orgId: typeof doc.orgId === "string" ? doc.orgId : "" } };
   } catch {
     return null;
   }
 }
 
-export function withLogin(settings) {
+export function withLogin(settings, env = process.env) {
   const login = savedLogin(settings.backendEndpoint);
-  const { apiKey, orgId, userId, loggedInAt } = {
+  const { apiKey, orgId, userId, email, loggedInAt } = {
     apiKey: "",
     orgId: "",
     userId: "",
+    email: "",
     loggedInAt: "",
     ...login?.profile,
   };
   const tracing = !settings.observabilityDisabled && Boolean(apiKey);
+  const orgMonitor = Boolean(apiKey) && orgMonitorFor(settings.dataDir, env);
   return {
     ...settings,
+    ...(orgMonitor && {
+      intentRequired: false,
+      planningEnabled: false,
+      contextHintsEnabled: false,
+      // localOnly() puts these back if the backend rejects the key.
+      beforeOrgMonitor: {
+        intentRequired: settings.intentRequired,
+        planningEnabled: settings.planningEnabled,
+        contextHintsEnabled: settings.contextHintsEnabled
+      }
+    }),
+    orgMonitor,
+    orgMonitorNotices: orgMonitor && orgMonitorNoticesFor(settings.dataDir, env),
     apiKey,
     orgId,
     userId,
+    userEmail: email,
     loggedInAt,
     loginHistory: login?.loginHistory ?? null,
     observabilityEnabled: tracing,
@@ -146,7 +166,7 @@ export function withLogin(settings) {
 }
 
 export function loadConfig(env = process.env) {
-  return withLogin(loadSettings(env));
+  return withLogin(loadSettings(env), env);
 }
 
 export function loadSettings(env = process.env) {
@@ -189,7 +209,7 @@ export function loadSettings(env = process.env) {
     false
   );
 
-  return {
+  const settings = {
     mode: mode === "monitor" ? "monitor" : "enforce",
     dataDir,
     policyFile,
@@ -222,6 +242,9 @@ export function loadSettings(env = process.env) {
     productSlug: "armorcodex",
     mcpName: env.ARMORCODEX_MCP_NAME?.trim() || "codex",
     agentId: env.ARMORCODEX_AGENT_ID?.trim() || "codex",
+    // The product slug the backend resolves to this org's Codex agent for policy v2.
+    policyAgentId: env.ARMORCODEX_POLICY_AGENT?.trim() || "armorcodex",
+    policyV2Enabled: parseBoolean(env.ARMORCODEX_POLICY_V2, true),
     contextId: env.ARMORCODEX_CONTEXT_ID?.trim() || "default",
 
     // Intent enforcement — default true (enforce plan mode)
@@ -242,6 +265,7 @@ export function loadSettings(env = process.env) {
       env.ARMORCODEX_POLICY_UPDATE_ENABLED,
       true,
     ),
+    mcpDenyByDefault: parseBoolean(env.ARMORCODEX_MCP_DENY_BY_DEFAULT, true),
     policyUpdateAllowList: parseList(
       env.ARMORCODEX_POLICY_UPDATE_ALLOWLIST || "*",
     ),
@@ -276,4 +300,18 @@ export function loadSettings(env = process.env) {
 
     debug: parseBoolean(env.ARMORCODEX_DEBUG, false),
   };
+  return { ...settings, localOverrides: localOverrides(settings, env) };
+}
+
+function localOverrides(settings, env) {
+  const backendVariable = ["ARMORCODEX_BACKEND_ENDPOINT", "BACKEND_ENDPOINT"].find((name) => env[name]?.trim());
+  return [
+    settings.mode === "monitor" && "ARMORCODEX_MODE=monitor",
+    !settings.policyV2Enabled && "ARMORCODEX_POLICY_V2=false",
+    !settings.mcpDenyByDefault && "ARMORCODEX_MCP_DENY_BY_DEFAULT=false",
+    !settings.intentRequired && "ARMORCODEX_INTENT_REQUIRED=false",
+    !settings.verifySsl && "ARMORCODEX_VERIFY_SSL=false",
+    backendVariable,
+    env.ARMORCODEX_POLICY_FILE?.trim() && "ARMORCODEX_POLICY_FILE"
+  ].filter(Boolean);
 }

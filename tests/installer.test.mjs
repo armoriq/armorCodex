@@ -123,7 +123,7 @@ test("the installer finale prints the notice and claims it only when the ping is
       if (enabled) assert.equal(lstatSync(marker).mode & 0o777, 0o600);
       const { hooks } = JSON.parse(readFileSync(join(home, ".codex/hooks.json"), "utf8"));
       const commands = Object.values(hooks).flatMap((groups) => groups.flatMap((group) => group.hooks.map((hook) => hook.command)));
-      assert.deepEqual(commands, Array(7).fill(`node ${new URL("../plugins/armorcodex/scripts/bootstrap.mjs", import.meta.url).pathname} router`));
+      assert.deepEqual(commands, Array(8).fill(`node ${new URL("../plugins/armorcodex/scripts/bootstrap.mjs", import.meta.url).pathname} router`));
     });
   }
 });
@@ -184,11 +184,11 @@ test("a normal update adds the Stop and SessionEnd hooks to an existing ArmorCod
   );
   assert.match(
     result.stdout,
-    /added missing ArmorCodex UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, Stop, SessionEnd hook\(s\)/,
+    /added missing ArmorCodex UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, PostToolUseFailure, Stop, SessionEnd hook\(s\)/,
   );
 });
 
-test("an existing hooks.json with only another tool's hooks keeps them and gains all seven ArmorCodex hooks", async (t) => {
+test("an existing hooks.json with only another tool's hooks keeps them and gains all eight ArmorCodex hooks", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "armorcodex-other-hooks-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, "home");
@@ -207,7 +207,7 @@ test("an existing hooks.json with only another tool's hooks keeps them and gains
   const { hooks } = JSON.parse(readFileSync(hooksPath, "utf8"));
   const ours = (event) => (hooks[event] ?? []).filter((group) =>
     group.hooks.some((hook) => /armorcodex\/scripts\/bootstrap\.mjs router$/i.test(hook.command)));
-  for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "Stop", "SessionEnd"]) {
+  for (const event of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd"]) {
     assert.equal(ours(event).length, 1, `${event} should have one ArmorCodex hook`);
   }
   assert.deepEqual(hooks.SessionStart[0], other[0]);
@@ -243,12 +243,37 @@ test("install then uninstall leaves another tool's hooks.json byte-identical, wh
   const install = await runInstaller(root, home, binDir);
   assert.equal(install.status, 0, install.stderr || install.stdout);
   const installed = readFileSync(hooksPath, "utf8");
-  assert.equal((installed.match(/bootstrap\.mjs router/g) ?? []).length, 7);
+  assert.equal((installed.match(/bootstrap\.mjs router/g) ?? []).length, 8);
   assert.match(installed, /^ {4}"hooks"/m);
 
   const uninstall = await runInstaller(root, home, binDir, "--uninstall");
   assert.equal(uninstall.status, 0, uninstall.stderr || uninstall.stdout);
   assert.equal(readFileSync(hooksPath, "utf8"), foreign);
+});
+
+test("a piped uninstall strips the ArmorCodex hooks even when the plugin folder is gone", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "armorcodex-uninstall-gone-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const hooksPath = join(home, ".codex", "hooks.json");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  const other = { type: "command", command: "/opt/other-tool/on-end", timeout: 2 };
+  const ours = (event) => ({ type: "command", command: `node ${home}/.armoriq/armorCodex/plugins/armorcodex/scripts/bootstrap.mjs router`, statusMessage: `ArmorCodex ${event}` });
+  const foreign = { hooks: { SessionEnd: [{ hooks: [other] }] } };
+  const withOurs = { hooks: { SessionStart: [{ hooks: [ours("start")] }], SessionEnd: [{ hooks: [other] }, { hooks: [ours("end")] }] } };
+  writeFileSync(hooksPath, `${JSON.stringify(withOurs, null, 4)}\n`);
+  assert.equal(existsSync(join(home, ".armoriq")), false);
+
+  const result = spawnSync("bash", ["-s", "--", "--uninstall"], {
+    cwd: root,
+    input: readFileSync(new URL("../install_armorcodex.sh", import.meta.url)),
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, NO_COLOR: "1" },
+  });
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.doesNotMatch(result.stdout, /couldn't safely remove/);
+  assert.equal(readFileSync(hooksPath, "utf8"), `${JSON.stringify(foreign, null, 4)}\n`);
 });
 
 test("an update with an old-format credentials.json keeps using it", async (t) => {
@@ -261,7 +286,7 @@ test("an update with an old-format credentials.json keeps using it", async (t) =
   stubTools(binDir);
   writeFileSync(
     join(home, ".armoriq", "credentials.json"),
-    JSON.stringify({ apiKey: "ak_test_flat", product: "armorcodex", backend: "https://staging-api.armoriq.ai" }),
+    JSON.stringify({ apiKey: "ak_test_flat", product: "armorcodex", backend: "https://api.armoriq.ai" }),
   );
 
   const result = await runInstaller(root, home, binDir);
@@ -567,6 +592,9 @@ function pluginRepo(root) {
   git(work, "config", "user.name", "test");
   git(work, "config", "commit.gpgsign", "false");
   writeFileSync(join(work, "plugins", "armorcodex", "scripts", "bootstrap.mjs"), "");
+  for (const file of ["scripts/hooks-file.mjs", "scripts/lib/hooks-file.mjs"]) {
+    cpSync(new URL(`../plugins/armorcodex/${file}`, import.meta.url).pathname, join(work, "plugins", "armorcodex", file));
+  }
   writeFileSync(
     join(work, "plugins", "armorcodex", "scripts", "lib", "config.mjs"),
     'export const loadConfig = () => (process.env.TEST_NO_LOGIN ? {} : { apiKey: "ak_test_update" });\n'
@@ -718,7 +746,7 @@ for (const [name, prompts, failingLogin] of [
     const after = installed(home, installHome);
     assert.equal(after.head, latest);
     assert.match(after.config, /ArmorCodex managed block/);
-    assert.equal(after.hooks.split(`${installHome}/plugins/armorcodex/scripts/bootstrap.mjs`).length - 1, 7);
+    assert.equal(after.hooks.split(`${installHome}/plugins/armorcodex/scripts/bootstrap.mjs`).length - 1, 8);
   });
 }
 

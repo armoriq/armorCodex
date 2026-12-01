@@ -17,7 +17,8 @@ import {
   computePolicyHash,
   evaluatePolicy,
   loadPolicyState,
-  parsePolicyTextCommand
+  parsePolicyTextCommand,
+  POLICY_UNREADABLE_NOTICE
 } from "./policy.mjs";
 import { handleArmorPolicyCommand, isArmorPolicyCommand } from "./armor-policy-commands.mjs";
 import { createAuditWal, fitAuditRow } from "./audit-wal.mjs";
@@ -26,13 +27,40 @@ import {
   backendPosture,
   formatArmorStatus,
   isStatusCommand,
+  KEY_REJECTED,
+  keyRejectedNote,
+  keyRejectedReason,
   localOnly,
   toolCapability,
   unreachableReason
 } from "./backend-posture.mjs";
 import { appendNdjsonLine, readJson, writePrivateFile } from "./fs-store.mjs";
 import { readFile, unlink } from "node:fs/promises";
-import { autoUpdate } from "./update-apply.mjs";
+import { homedir } from "node:os";
+import { autoUpdate, defaultInstallHome } from "./update-apply.mjs";
+import {
+  dropWouldBe,
+  leaveOrgMonitor,
+  monitorNote,
+  orgModeForced,
+  orgModeKnown,
+  orgMonitorFor,
+  refreshOrgMode,
+  rememberWouldBe,
+  takeWouldBe
+} from "./org-mode.mjs";
+import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
+import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
+import {
+  approvedHold,
+  combinePolicyDecisions,
+  resolveHold,
+  savePolicyRecord,
+  settleHold,
+  takePolicyRecord,
+  v2BlockReason,
+  withPolicyRecord
+} from "./policy-gate.mjs";
 import path from "node:path";
 import {
   getSession,
@@ -51,7 +79,7 @@ function shouldDeny(config) {
 }
 
 function buildPolicyContextHints() {
-  return "For policy changes call `policy_update` (mode: replace rewrites the full ruleset; empty rules clears policy).";
+  return "For policy changes call `policy_update` or `policy_command`: they only stage a change, which the user reviews and applies with `armor policy confirm <id>`.";
 }
 
 function actorCandidates(input) {
@@ -88,6 +116,89 @@ function isPolicyUpdateAllowed(config, input) {
       };
 }
 
+const MCP_TOOL_RE = /^mcp__(.+?)__(.+)$/i;
+
+function ruleNamesTool(ruleTool, toolName) {
+  const rule = normalizeToolName(ruleTool);
+  const tool = normalizeToolName(toolName);
+  if (rule.length > 1 && rule.endsWith("*")) return tool.startsWith(rule.slice(0, -1));
+  return rule === tool;
+}
+
+const MCP_RESOURCE_TOOLS = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
+
+function mcpServerCall(toolName, toolInput) {
+  const match = MCP_TOOL_RE.exec(toolName);
+  if (match) return { server: match[1], tool: toolName };
+  if (!MCP_RESOURCE_TOOLS.has(normalizeToolName(toolName))) return null;
+  const server = typeof toolInput?.server === "string" ? toolInput.server.trim() : "";
+  return { server: server || "*", tool: server ? `mcp__${server}__*` : "" };
+}
+
+function unapprovedMcpServer(toolName, toolInput, rules) {
+  const call = mcpServerCall(toolName, toolInput);
+  if (!call) return "";
+  if (!call.tool) return call.server;
+  const approved = rules.some(
+    (rule) =>
+      rule.action === "allow" &&
+      rule.tool !== "*" &&
+      !rule.params &&
+      !rule.anyParam &&
+      !rule.dataClass &&
+      !rule.conditions?.length &&
+      ruleNamesTool(rule.tool, call.tool)
+  );
+  return approved ? "" : call.server;
+}
+
+const PATCH_TARGET_RE = /^[ \t]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm;
+
+function patchTargets(toolInput) {
+  const text = isPlainObject(toolInput)
+    ? [toolInput.command, toolInput.input, toolInput.patch].find((value) => typeof value === "string") ?? ""
+    : typeof toolInput === "string"
+      ? toolInput
+      : "";
+  return [...text.matchAll(PATCH_TARGET_RE)].map((match) => match[1].trim());
+}
+
+function hostPaths() {
+  const codexHome = process.env.CODEX_HOME?.trim() || path.join(homedir(), ".codex");
+  return [defaultInstallHome(), path.join(codexHome, "config.toml"), path.join(codexHome, "hooks.json")];
+}
+
+function protectedWriteReason(norm, toolInput, cwd, config) {
+  const protectedPaths = [
+    config.dataDir,
+    config.policyFile,
+    config.runtimeFile,
+    path.join(homedir(), ".armoriq", "credentials.json")
+  ].filter((entry) => typeof entry === "string" && entry);
+  const exactPaths = hostPaths();
+  if (norm === "bash") {
+    const command = typeof toolInput?.command === "string" ? toolInput.command : "";
+    if (invokesPolicyAdmin(command)) {
+      return "ArmorCodex: policy management is human-only. Type `armor policy` at the Codex prompt.";
+    }
+    if (writesProtectedPath(command, cwd, protectedPaths, 0, exactPaths)) {
+      return "ArmorCodex: shell commands that write, move or delete ArmorCodex policy, state or credential files, or Codex's hook settings, are blocked. Use policy_update, which stages a change for the user to confirm.";
+    }
+  }
+  if (norm === "apply_patch") {
+    const names = new Set(protectedPaths.map((entry) => path.basename(entry)));
+    const hit = patchTargets(toolInput).some((target) => {
+      const everyPath = [...protectedPaths, ...exactPaths];
+      if (path.isAbsolute(target)) return isProtectedPath(target, everyPath);
+      return cwd ? isProtectedPath(path.resolve(cwd, target), everyPath) : names.has(path.basename(target));
+    });
+    if (hit) {
+      return "ArmorCodex: apply_patch cannot change ArmorCodex policy, state or credential files, or Codex's hook settings. Use policy_update, which stages a change for the user to confirm.";
+    }
+  }
+  return "";
+}
+
 function mergeIntentIntoSession(session, intentResponse) {
   if (!intentResponse || intentResponse.skipped) {
     return session;
@@ -122,13 +233,45 @@ function readIntentTokenRaw(input, session) {
   return "";
 }
 
-async function denyAndAudit(input, config, reason, errorMessage = reason) {
-  await auditToolCall(input, config, { status: "blocked", output: null, error_message: errorMessage }, null);
+async function monitorInstead(input, config, action, reason, code = null) {
+  await rememberWouldBe(config, input, { action, code, reason });
+  await recordToolStart(config, input.tool_use_id);
+  return config.orgMonitorNotices ? withSystemMessage({}, monitorNote(action, reason)) : null;
+}
+
+async function blockAndAudit(input, config, reason, errorMessage = reason, status = "blocked") {
+  await auditToolCall(input, config, { status, output: null, error_message: redactSecrets(errorMessage) }, null);
   return denyPreTool(reason);
+}
+
+function denyAndAudit(input, config, reason, errorMessage = reason, status = "blocked") {
+  if (config.orgMonitor) return monitorInstead(input, config, "block", reason, errorMessage === reason ? null : errorMessage);
+  return blockAndAudit(input, config, reason, errorMessage, status);
 }
 
 function denyOrAllow(input, config, reason) {
   return shouldDeny(config) ? denyAndAudit(input, config, reason) : null;
+}
+
+async function decideV2OrBlock(config, toolName, toolInput, workspace) {
+  try {
+    return await decideV2(config, toolName, toolInput, workspace);
+  } catch (error) {
+    return { verdict: "block", reason: `policy-v2-error: ${error instanceof Error ? error.message : error}` };
+  }
+}
+
+/** The org's v2 policy and the local policy file, strictest wins. */
+async function decidePolicy(input, config, toolName, toolInput, { logShadows = true } = {}) {
+  // v2 rules see the raw input: sanitizeParams truncates long values a rule could miss.
+  const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
+  const v2 = await decideV2OrBlock(config, toolName, input.tool_input, cwd);
+  if (logShadows && v2?.shadow?.length) {
+    await logShadow(config, toolName, input.session_id, v2.shadow, v2.verdict ?? "allow");
+  }
+  const policyState = await loadPolicyState(config.policyFile);
+  const local = evaluatePolicy({ policy: policyState.document, toolName, toolParams: toolInput });
+  return { policyState, decision: combinePolicyDecisions(v2, local) };
 }
 
 function planCheckDenial(planCheck, toolName) {
@@ -139,11 +282,28 @@ function planCheckDenial(planCheck, toolName) {
   return `ArmorIQ plan check denied ${toolName}${reason ? ` (${reason.slice(denied.length + 2)})` : ""}`;
 }
 
-async function enforcePlanCheck(input, config, planCheck) {
+function unenforced(record, verdict, reason) {
+  const kept = record?.enforced === false && VERDICT_RANK[record.verdict] >= VERDICT_RANK[verdict];
+  return {
+    ...record,
+    verdict: kept ? record.verdict : verdict,
+    enforced: false,
+    unenforced_reasons: [...(record?.unenforced_reasons ?? []), reason]
+  };
+}
+
+async function recordUnenforced(input, config, record, verdict, reason) {
+  const next = unenforced(record, verdict, reason);
+  await savePolicyRecord(config, input.tool_use_id, next);
+  return next;
+}
+
+async function enforcePlanCheck(input, config, planCheck, record) {
   const reason = planCheckDenial(planCheck, input.tool_name);
   if (!reason) return null;
   if (shouldDeny(config)) return denyAndAudit(input, config, reason);
   process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
+  await recordUnenforced(input, config, record, "block", reason);
   await appendNdjsonLine(path.join(config.dataDir, "monitor.jsonl"), {
     at: Date.now(),
     session_id: input.session_id,
@@ -170,6 +330,35 @@ function matchedStepIndex(plan, toolName, toolInput) {
 // SessionStart
 // ---------------------------------------------------------------------------
 
+const LOCAL_ONLY_SCOPE = "only the local policy and intent plan apply; org policies, approvals and audit upload are off";
+
+export function sessionBanner(config, { unreadable = false, posture = null, modeUnconfirmed = false } = {}) {
+  const enforcing = shouldDeny(config);
+  const intent = config.intentRequired ? "required" : "optional";
+  const head = `ArmorCodex active (${enforcing ? "ENFORCING" : "MONITORING"}, intent=${intent})`;
+  const notes = [];
+  if (unreadable) notes.push(POLICY_UNREADABLE_NOTICE);
+  if (!enforcing) {
+    notes.push(
+      "Monitor mode: the local policy still blocks; intent drift, org policy blocks and holds, and backend outages are allowed, not blocked"
+    );
+  }
+  if (modeUnconfirmed) {
+    notes.push("ArmorIQ has not confirmed this workspace's mode, so ArmorCodex enforces the policy until it answers");
+  }
+  if (posture === "unreachable" && enforcing) {
+    notes.push("The ArmorIQ backend is not answering: every tool call except ArmorCodex's own tools is blocked until it answers");
+  }
+  if (config.keyRejected || posture === "signed_out") {
+    notes.push(keyRejectedNote(config.backendEndpoint));
+  } else if (!config.apiKey) {
+    notes.push(`Not signed in to ArmorIQ: ${LOCAL_ONLY_SCOPE}`);
+  } else if (config.policyV2Enabled === false) {
+    notes.push("Org policies are off (ARMORCODEX_POLICY_V2=false): only the local policy and intent plan apply");
+  }
+  return notes.length ? `${head}. ${notes.join(". ")}.` : head;
+}
+
 export async function handleSessionStart(input, config, updateOptions = {}) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   if (!sessionId) return null;
@@ -183,15 +372,24 @@ export async function handleSessionStart(input, config, updateOptions = {}) {
 
   debugLog(config, `session started: ${sessionId}, mode=${config.mode}`);
 
-  const modeLabel = config.mode === "enforce" ? "ENFORCING" : "MONITORING";
-  const intentLabel = config.intentRequired ? "required" : "optional";
+  await refreshOrgMode(config);
+  if (config.apiKey && orgMonitorFor(config.dataDir)) {
+    await autoUpdate(config, updateOptions);
+    return null;
+  }
+  if (config.orgMonitor) config = leaveOrgMonitor(config);
 
   // The update notice is for the person, not the model: handed to the model it
   // reads as an instruction to run the install command mid-session.
   const update = await autoUpdate(config, updateOptions);
+  const { unreadable } = config.policyFile ? await loadPolicyState(config.policyFile) : {};
+  const posture = config.apiKey ? await backendPosture(config) : null;
+  const modeUnconfirmed =
+    Boolean(config.apiKey) && posture !== "signed_out" && !orgModeForced() && !orgModeKnown(config.dataDir);
+  const banner = sessionBanner(config, { unreadable, posture, modeUnconfirmed });
   return withSystemMessage(
-    addPromptContext(`ArmorCodex active (${modeLabel}, intent=${intentLabel})`, "SessionStart"),
-    update.notice
+    addPromptContext(banner, "SessionStart"),
+    [unreadable && POLICY_UNREADABLE_NOTICE, update.notice].filter(Boolean).join("\n") || undefined
   );
 }
 
@@ -302,7 +500,7 @@ export async function handlePreToolUse(input, config) {
   //     not any suffix — an evil server called evil__policy_update would
   //     previously have been whitelisted. ---
   const norm = normalizeToolName(toolName);
-  const armorTools = ["register_intent_plan", "policy_read", "policy_update"];
+  const armorTools = ["register_intent_plan", "policy_read", "policy_update", "policy_command"];
   // Codex MCP namespace is `mcp__<server>__` and the underlying MCP server name
   // can carry hyphens (`armorcodex-policy`) or be sanitized to underscores
   // (`armorcodex_policy`). Codex's TUI display also surfaces `<server>.<tool>`
@@ -317,20 +515,28 @@ export async function handlePreToolUse(input, config) {
         (norm.endsWith(t) && ARMOR_SERVER_RE.test(norm))
     )
   ) {
+    await savePolicyRecord(config, input.tool_use_id, { source: "builtin" });
     return null;
   }
+
+  const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
+  const protectedWrite = protectedWriteReason(norm, input.tool_input, cwd, config);
+  if (protectedWrite) return blockAndAudit(input, config, protectedWrite);
 
   // Reads run while the backend is down; every other capability, the web tools
   // whitelisted below included, waits on the backend posture first.
   const capability = toolCapability(toolName);
   if (capability !== "read") {
-    const posture = await backendPosture(config);
+    const posture = config.keyRejected ? "signed_out" : await backendPosture(config);
     if (posture === "unreachable") {
       const reason = unreachableReason(toolName, capability);
       if (shouldDeny(config)) return denyAndAudit(input, config, reason, BACKEND_UNREACHABLE);
       process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
     } else if (posture === "signed_out") {
       config = localOnly(config);
+      const reason = keyRejectedReason(toolName, config.backendEndpoint);
+      if (shouldDeny(config)) return denyAndAudit(input, config, reason, KEY_REJECTED);
+      process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
     }
   }
 
@@ -350,6 +556,7 @@ export async function handlePreToolUse(input, config) {
     "webfetch"
   ]);
   if (safeInternalTools.has(norm)) {
+    await savePolicyRecord(config, input.tool_use_id, { source: "builtin" });
     return null;
   }
 
@@ -389,15 +596,29 @@ export async function handlePreToolUse(input, config) {
     debugLog(config, "consumed pending plan from register_intent_plan");
   }
 
-  // --- Static policy evaluation ---
-  const policyState = await loadPolicyState(config.policyFile);
+  // --- Policy: org v2 bundle and local armor.policy.v1, strictest wins ---
+  const { policyState, decision } = await decidePolicy(input, config, toolName, toolInput);
+  let policyRecord = decision.record;
+  await savePolicyRecord(config, input.tool_use_id, policyRecord);
+
+  const mcpServer = config.mcpDenyByDefault ? unapprovedMcpServer(toolName, input.tool_input, policyState.policy.rules) : "";
+  if (mcpServer) {
+    const deny = await denyOrAllow(
+      input,
+      config,
+      mcpServer === "*"
+        ? "ArmorCodex: listing MCP resources across every server is blocked while unapproved MCP servers are gated. Name an approved server."
+        : `ArmorCodex: MCP server "${mcpServer}" is not approved. The user can approve it by typing \`armor mcp approve ${mcpServer}\`, then \`armor yes\``
+    );
+    if (deny) return deny;
+  }
 
   // Crypto policy digest check (Phase 4 integration point)
   if (config.cryptoPolicyEnabled) {
     try {
       const { createCryptoPolicyService } = await import("./crypto-policy.mjs");
       const cryptoService = createCryptoPolicyService(config);
-      const currentDigest = computePolicyHash(policyState.policy);
+      const currentDigest = computePolicyHash(policyState.document);
       const cachedState = await cryptoService.loadCachedState();
       if (cachedState?.policyDigest) {
         const check = cryptoService.verifyPolicyDigest(currentDigest, cachedState.policyDigest);
@@ -410,21 +631,42 @@ export async function handlePreToolUse(input, config) {
     }
   }
 
-  const policyDecision = evaluatePolicy({
-    policy: policyState.policy,
-    toolName,
-    toolParams: toolInput
-  });
-  if (!policyDecision.allowed) {
-    return denyAndAudit(input, config, policyDecision.reason || "ArmorCodex policy denied");
+  if (decision.verdict === "block") {
+    if (decision.record.source !== "v2") {
+      const reason = policyState.unreadable ? POLICY_UNREADABLE_NOTICE : decision.reason;
+      return denyAndAudit(input, config, reason || "ArmorCodex policy denied");
+    }
+    const reason = v2BlockReason(toolName, decision);
+    // The local file has always blocked in monitor mode too; v2 sharing the verdict does not change that.
+    if (shouldDeny(config) || decision.localBlocks) return denyAndAudit(input, config, reason);
+    process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
+    policyRecord = await recordUnenforced(input, config, policyRecord, "block", reason);
   }
-
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = getSession(runtimeState, sessionId) || {};
-  const planCheckDeny = await enforcePlanCheck(input, config, session.planCheck);
-  if (planCheckDeny) return planCheckDeny;
   const intentTokenRaw = readIntentTokenRaw(input, session);
+
+  if (decision.verdict === "hold" && config.orgMonitor) {
+    const notice = await monitorInstead(input, config, "hold", v2BlockReason(toolName, decision, "holds"));
+    if (notice) return notice;
+  } else if (decision.verdict === "hold") {
+    if (!shouldDeny(config)) {
+      const reason = v2BlockReason(toolName, decision, "holds");
+      process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
+      policyRecord = await recordUnenforced(input, config, policyRecord, "hold", reason);
+    } else {
+      const held = await resolveHold(config, input, decision, intentTokenRaw);
+      if (held.delegationId) {
+        await savePolicyRecord(config, input.tool_use_id, { ...decision.record, delegation_id: held.delegationId });
+      }
+      // A blocked row fails the plan on the backend; a held one keeps it open for the approved retry.
+      if (held.action === "block") return denyAndAudit(input, config, held.reason, held.reason, held.delegationId ? "held" : "blocked");
+    }
+  }
+
+  const planCheckDeny = await enforcePlanCheck(input, config, session.planCheck, policyRecord);
+  if (planCheckDeny) return planCheckDeny;
   let localPlan = session.plan;
   let localExpiresAt = session.expiresAt;
   let remoteAllowed = false;
@@ -574,18 +816,25 @@ export async function handlePreToolUse(input, config) {
 export async function handlePermissionRequest(input, config) {
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
   const toolInput = sanitizeParams(input.tool_input, config.sanitize);
-  if (!toolName) {
+  if (!toolName || config.orgMonitor) {
     return null;
   }
 
-  const policyState = await loadPolicyState(config.policyFile);
-  const policyDecision = evaluatePolicy({
-    policy: policyState.policy,
-    toolName,
-    toolParams: toolInput
-  });
-  if (!policyDecision.allowed && shouldDeny(config)) {
-    return denyPermissionRequest(policyDecision.reason || "ArmorCodex policy denied approval request");
+  const { decision } = await decidePolicy(input, config, toolName, toolInput, { logShadows: false });
+  if (decision.verdict === "hold") {
+    const approved = await approvedHold(config, input);
+    if (approved) {
+      const request = approved.delegationId ? ` (request ${approved.delegationId})` : "";
+      return withSystemMessage({}, `ArmorIQ: a workspace member approved this ${toolName} call${request}.`);
+    }
+  }
+  if (decision.verdict !== "allow" && shouldDeny(config)) {
+    const reason =
+      decision.record.source === "v2"
+        ? v2BlockReason(toolName, decision)
+        : decision.reason || "ArmorCodex policy denied approval request";
+    await auditToolCall(input, config, { status: "blocked", output: null, error_message: reason }, null, undefined, decision.record);
+    return denyPermissionRequest(reason);
   }
 
   return null;
@@ -631,38 +880,53 @@ async function takeToolDuration(config, toolUseId) {
   return started > 0 ? Date.now() - started : undefined;
 }
 
-async function buildAuditRow(input, config, outcome, unknownStep) {
+async function buildAuditRow(input, config, outcome, unknownStep, hold, record) {
   const toolName = input.tool_name;
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const session = getSession(await loadRuntimeState(config.runtimeFile), sessionId) || {};
   const inputs = sanitizeParams(input.tool_input, config.sanitize);
+  const wouldBe = await takeWouldBe(config, input);
   return fitAuditRow({
     ...auditLink(config, sessionId, session.intentTokenRaw || ""),
     step_index: matchedStepIndex(session.plan, toolName, inputs) ?? unknownStep,
     action: toolName,
     tool: toolName,
     capability: toolCapability(toolName),
-    input: redactSecrets(inputs),
+    input: withPolicyRecord(
+      redactSecrets(inputs),
+      record ?? (await takePolicyRecord(config, input.tool_use_id)),
+      hold,
+      config.localOverrides
+    ),
     executed_at: new Date().toISOString(),
     duration_ms: await takeToolDuration(config, input.tool_use_id),
-    ...outcome
+    ...outcome,
+    ...(wouldBe && {
+      would_be: wouldBe.action,
+      would_be_code: wouldBe.code ?? null,
+      would_be_reason: redactSecrets(String(wouldBe.reason ?? "")).slice(0, 1000)
+    })
   });
 }
 
-async function auditToolCall(input, config, outcome, unknownStep = 0) {
+async function auditToolCall(input, config, outcome, unknownStep = 0, hold = undefined, record = undefined) {
   if (!config.auditEnabled || !config.apiKey || typeof input.tool_name !== "string" || !input.tool_name) return;
   try {
-    await createIapService(config).enqueueAudit(await buildAuditRow(input, config, outcome, unknownStep));
+    await createIapService(config).enqueueAudit(await buildAuditRow(input, config, outcome, unknownStep, hold, record));
   } catch (error) {
     process.stderr.write(`[armorcodex] audit row rejected: ${error instanceof Error ? error.message : error}\n`);
   }
 }
 
 export async function handlePostToolUse(input, config) {
-  await auditToolCall(input, config, {
-    status: "success",
-    output: redactSecrets(sanitizeParams(input.tool_response, config.sanitize))
-  });
+  const hold = await settleHold(config, input);
+  await auditToolCall(
+    input,
+    config,
+    { status: "success", output: redactSecrets(sanitizeParams(input.tool_response, config.sanitize)) },
+    0,
+    hold
+  );
   return null;
 }
 
@@ -671,11 +935,18 @@ export async function handlePostToolUse(input, config) {
 // ---------------------------------------------------------------------------
 
 export async function handlePostToolUseFailure(input, config) {
-  await auditToolCall(input, config, {
-    status: "failed",
-    output: null,
-    error_message: typeof input.error === "string" ? redactSecrets(input.error) : "Unknown error"
-  });
+  const hold = await settleHold(config, input);
+  await auditToolCall(
+    input,
+    config,
+    {
+      status: "failed",
+      output: null,
+      error_message: typeof input.error === "string" ? redactSecrets(input.error) : "Unknown error"
+    },
+    0,
+    hold
+  );
   return null;
 }
 
@@ -708,6 +979,7 @@ export async function handleStop(input, config) {
 export async function handleSessionEnd(input, config) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   if (!sessionId) return null;
+  await dropWouldBe(config, sessionId).catch(() => {});
 
   const runtimeState = await loadRuntimeState(config.runtimeFile);
   // Remove the session entirely

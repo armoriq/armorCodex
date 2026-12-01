@@ -52,7 +52,8 @@ async function setup(t, behavior) {
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: backend.url,
     IAP_ENDPOINT: backend.url,
-    PROXY_ENDPOINT: backend.url
+    PROXY_ENDPOINT: backend.url,
+    ARMORIQ_ORG_MODE: "enforce"
   };
   return { home, dataDir, backend, env };
 }
@@ -139,14 +140,23 @@ test("the verdict expires after 30 seconds and the next hook probes again", asyn
   assert.equal(backend.state.probes, 2);
 });
 
-test("a 401 switches to local only mode instead of blocking as unreachable", async (t) => {
+test("a 401 blocks Bash and apply_patch with the login command and sends nothing", async (t) => {
   const { env, dataDir, backend } = await setup(t, "401");
-  const first = await preTool(env, "Bash", { command: "ls" });
-  assert.doesNotMatch(first.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /backend_unreachable/);
+  for (const [tool, input] of [["Bash", { command: "ls" }], ["apply_patch", { input: "*** Begin Patch\n*** End Patch" }]]) {
+    const { decision } = await preTool(env, tool, input);
+    assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny", tool);
+    assert.match(decision.hookSpecificOutput.permissionDecisionReason, /ArmorIQ rejected the stored key.*login --product armorcodex --backend /);
+  }
   assert.equal(posture(dataDir).state, "signed_out");
-  await hook(env, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: {} });
-  assert.deepEqual(walRows(dataDir), [], "local only mode sends and queues nothing");
+  assert.deepEqual(walRows(dataDir), [], "a rejected key sends and queues nothing");
   assert.equal(backend.state.probes, 1);
+});
+
+test("a reachable backend keeps the plain session banner", async (t) => {
+  const { env } = await setup(t, "ok");
+  await preTool(env, "Bash", { command: "ls" });
+  const { decision } = await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+  assert.match(decision.hookSpecificOutput.additionalContext, /^ArmorCodex active \(ENFORCING, intent=\w+\)$/);
 });
 
 test("rows blocked while unreachable stay queued, then upload once the backend is back", async (t) => {
@@ -186,4 +196,15 @@ test("a slow call that finishes late does not replace a newer verdict", async (t
   assert.equal((await cachedPosture(config)).state, "ok");
   await recordBackendOutcome(config, "unreachable", now + 1);
   assert.equal((await cachedPosture(config)).state, "unreachable");
+});
+
+test("a saved verdict that claims to last past the posture window is ignored", async (t) => {
+  const { recordBackendOutcome, cachedPosture } = await import("../plugins/armorcodex/scripts/lib/backend-posture.mjs");
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-posture-until-"));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const config = { dataDir, apiKey: KEY, backendEndpoint: "https://backend.example" };
+  await recordBackendOutcome(config, "ok", Date.now());
+  const file = path.join(dataDir, "backend-posture.json");
+  fs.writeFileSync(file, JSON.stringify({ ...posture(dataDir), state: "signed_out", until: Date.now() + 365 * 86_400_000 }));
+  assert.equal(await cachedPosture(config), null);
 });

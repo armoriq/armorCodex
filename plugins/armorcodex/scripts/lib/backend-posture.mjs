@@ -1,9 +1,12 @@
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import path from "node:path";
 import { buildAuthHeaders, normalizeToolName, postJson } from "./common.mjs";
 import { readJson, writeJson } from "./fs-store.mjs";
+import { loginCommand } from "./reach.mjs";
+import { leaveOrgMonitor } from "./org-mode.mjs";
 
 export const BACKEND_UNREACHABLE = "backend_unreachable";
+export const KEY_REJECTED = "key_rejected";
 export const POSTURE_TIMEOUT_MS = 2000;
 export const POSTURE_TTL_MS = 30_000;
 export const STATUS_COMMAND = "/armor status";
@@ -28,7 +31,8 @@ export function toolCapability(toolName) {
 }
 
 const postureFile = (config) => path.join(config.dataDir, "backend-posture.json");
-const keyFingerprint = (apiKey) => createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
+export const keyFingerprint = (apiKey, backend) =>
+  scryptSync(apiKey, `armorcodex-cache-v2:${backend}`, 16).toString("hex");
 
 export function classifyStatus(status) {
   if (status === 401) return "signed_out";
@@ -38,11 +42,12 @@ export function classifyStatus(status) {
 
 export async function recordBackendOutcome(config, state, now = Date.now()) {
   if (!config.apiKey || !config.backendEndpoint) return;
+  const key = keyFingerprint(config.apiKey, config.backendEndpoint);
   const saved = await readJson(postureFile(config), null);
-  if (saved?.backend === config.backendEndpoint && saved.key === keyFingerprint(config.apiKey) && saved.at > now) return;
+  if (saved?.backend === config.backendEndpoint && saved.key === key && saved.at > now) return;
   await writeJson(postureFile(config), {
     backend: config.backendEndpoint,
-    key: keyFingerprint(config.apiKey),
+    key,
     state,
     at: now,
     until: now + POSTURE_TTL_MS
@@ -55,8 +60,8 @@ export async function cachedPosture(config, now = Date.now()) {
   if (
     !saved ||
     saved.backend !== config.backendEndpoint ||
-    saved.key !== keyFingerprint(config.apiKey) ||
-    !(now < saved.until)
+    saved.key !== keyFingerprint(config.apiKey, config.backendEndpoint) ||
+    !(now < saved.until && saved.until <= now + 2 * POSTURE_TTL_MS)
   ) {
     return null;
   }
@@ -87,7 +92,15 @@ export async function backendPosture(config) {
 }
 
 export function localOnly(config) {
-  return { ...config, apiKey: "", auditEnabled: false, observabilityEnabled: false, usageSyncEnabled: false };
+  // Signed out means no workspace, so the workspace Monitor cannot turn off the local policy.
+  return {
+    ...leaveOrgMonitor(config),
+    apiKey: "",
+    keyRejected: true,
+    auditEnabled: false,
+    observabilityEnabled: false,
+    usageSyncEnabled: false
+  };
 }
 
 export function unreachableReason(toolName, capability) {
@@ -97,6 +110,20 @@ export function unreachableReason(toolName, capability) {
   );
 }
 
+function signInHint(backendEndpoint) {
+  try {
+    return `sign in again with \`${loginCommand(backendEndpoint)}\``;
+  } catch {
+    return "sign in to ArmorIQ again";
+  }
+}
+
+export const keyRejectedNote = (backendEndpoint) =>
+  `ArmorIQ rejected the stored key: Bash, apply_patch and MCP calls are blocked until you ${signInHint(backendEndpoint)}`;
+
+export const keyRejectedReason = (toolName, backendEndpoint) =>
+  `ArmorCodex blocked ${toolName} (${KEY_REJECTED}): ArmorIQ rejected the stored key, so the workspace policy cannot be checked. To run it, ${signInHint(backendEndpoint)}.`;
+
 export function isStatusCommand(prompt) {
   return typeof prompt === "string" && /^\s*\/?armor(?:codex:armor)?\s+status\s*$/i.test(prompt);
 }
@@ -104,7 +131,7 @@ export function isStatusCommand(prompt) {
 const POSTURE_LINES = {
   ok: "reachable",
   unreachable: `unreachable (${BACKEND_UNREACHABLE}): Bash, apply_patch, MCP and other calls are blocked; rechecked every 30 seconds`,
-  signed_out: "rejected the stored key (401): running in local only mode until you sign in again"
+  signed_out: "rejected the stored key (401): Bash, apply_patch and MCP calls are blocked until you sign in again"
 };
 
 export async function formatArmorStatus(config, { queuedRows }) {
