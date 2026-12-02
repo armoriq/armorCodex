@@ -5,21 +5,40 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { createAuditWal } from "../plugins/armorcodex/scripts/lib/audit-wal.mjs";
 import { auditRows } from "./helpers/audit-rows.mjs";
 import { signIn } from "./helpers/login.mjs";
 
+const requirePlugin = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
+const { Client } = requirePlugin("@modelcontextprotocol/sdk/client/index.js");
+const { StdioClientTransport } = requirePlugin("@modelcontextprotocol/sdk/client/stdio.js");
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
+const POLICY_MCP = fileURLToPath(new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url));
 const KEY = "ak_test_orgmonitor000000000000000000";
+const PLAN_ID = "11111111-1111-4111-8111-111111111111";
+
+function reply(req, raw, answer, keyStatus, state) {
+  if (req.url === "/policies/profiles/active") return [200, { version: 1, policy: null, ...answer }];
+  if (req.url === "/iap/validate-key") return [keyStatus, { userId: "user-login" }];
+  if (req.url !== "/intent") return [200, { written: 1, failures: [] }];
+  const { plan } = JSON.parse(raw);
+  state.intents.push(req.headers);
+  return state.planStatus === 200
+    ? [200, { plan_id: PLAN_ID, kind: req.headers["x-armoriq-plan-kind"], intentTokenRaw: JSON.stringify({ plan, expiresAt: Math.floor(Date.now() / 1000) + 600 }) }]
+    : [state.planStatus, { message: "plan refused" }];
+}
 
 const BUNDLE = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-bundle-armorcodex.json", import.meta.url), "utf8"));
 const FLOOR_HOLD = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-v2-floor-bash-hold.json", import.meta.url), "utf8"));
 const HOLD_BASH_BUNDLE = { ...BUNDLE, agents: [{ ...BUNDLE.agents[0], policies: [FLOOR_HOLD] }] };
 
 function startBackend(answer, { keyStatus = 200, profileStatus = 200, bundle = null } = {}) {
-  const state = { profileHeaders: [], paths: [], profileStatus };
+  const state = { profileHeaders: [], paths: [], profileStatus, intents: [], planStatus: 200 };
   const server = http.createServer((req, res) => {
-    req.resume();
+    let raw = "";
+    req.on("data", (chunk) => (raw += chunk));
     req.on("end", () => {
       const route = req.url.split("?")[0];
       state.paths.push(route);
@@ -31,7 +50,7 @@ function startBackend(answer, { keyStatus = 200, profileStatus = 200, bundle = n
             ? [keyStatus, { userId: "user-login" }]
             : route === "/policy/bundles/current"
               ? bundle ? [200, bundle] : [404, {}]
-              : [200, { written: 1, failures: [] }];
+              : reply(req, raw, answer, keyStatus, state);
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
@@ -45,7 +64,9 @@ async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-orgmonitor-"));
   const dataDir = path.join(home, "data");
   const backend = await startBackend(answer, backendOptions);
-  t.after(() => {
+  const clients = [];
+  t.after(async () => {
+    await Promise.all(clients.map((client) => client.close()));
     backend.server.closeAllConnections();
     backend.server.close();
     fs.rmSync(home, { recursive: true, force: true });
@@ -64,10 +85,17 @@ async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = 
     BACKEND_ENDPOINT: backend.url,
     IAP_ENDPOINT: backend.url,
     PROXY_ENDPOINT: backend.url,
+    ARMORCODEX_INTENT_URL: `${backend.url}/intent`,
     ARMORCODEX_NO_AUTO_UPDATE: "1",
     ...extraEnv
   };
-  return { dataDir, backend, env };
+  const register = async () => {
+    const client = new Client({ name: "org-monitor", version: "0.0.0" });
+    clients.push(client);
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [POLICY_MCP], env, stderr: "pipe" }));
+    return client.callTool({ name: "register_intent_plan", arguments: { goal: "list the files", steps: [{ action: "Bash" }] }, _meta: { sessionId: "s-monitor" } });
+  };
+  return { dataDir, backend, env, register };
 }
 
 async function run(env, stdin) {
@@ -97,25 +125,54 @@ async function session(env) {
   return { start, prompt, pre };
 }
 
-test("Quiet: the session shows nothing, a denied call runs, and its row says Enforce would have blocked it", async (t) => {
-  const { dataDir, backend, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
-  const { start, prompt, pre } = await session(env);
+test("Quiet: the model is asked for a plan that is sent, and a denied call runs with a row saying Enforce would have blocked it under that plan", async (t) => {
+  const { dataDir, backend, env, register } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
+  const start = await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+  const prompt = await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "list the files" });
   assert.equal(start, null);
-  assert.equal(prompt, null);
-  assert.equal(pre, null);
+  assert.equal(prompt.systemMessage, undefined);
+  assert.match(prompt.hookSpecificOutput.additionalContext, /call `register_intent_plan` before the first tool/);
+  const registered = await register();
+  assert.match(registered.content[0].text, new RegExp(`^Intent registered: plan ${PLAN_ID} \\(new\\)`));
+  const { promptId } = JSON.parse(fs.readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions["s-monitor"];
+  assert.deepEqual(
+    backend.state.intents.map((headers) => [headers["x-armoriq-plan-kind"], headers["x-armoriq-prompt-id"], /^pcc1:/.test(headers["idempotency-key"])]),
+    [["new", promptId, true]]
+  );
+  assert.equal(await hook(env, { hook_event_name: "PreToolUse", ...bash }), null);
   assert.equal(await hook(env, { hook_event_name: "PermissionRequest", ...bash }), null);
   await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
 
   const rows = walRows(dataDir);
   assert.deepEqual(
-    rows.map((r) => [r.tool, r.status, r.would_be]),
-    [["Bash", "success", "block"]]
+    rows.map((r) => [r.tool, r.status, r.would_be, r.plan_id, r.prompt_id]),
+    [["Bash", "success", "block", PLAN_ID, promptId]]
   );
   // regression: #327
   assert.equal(typeof rows[0].duration_ms, "number");
   assert.match(rows[0].would_be_reason, /no-bash|denied|Bash/i);
   assert.equal(backend.state.profileHeaders[0]["x-armoriq-monitor-aware"], "1");
 });
+
+for (const [name, answer, extraEnv] of [
+  ["Quiet", { enforcementMode: "shadow" }, {}],
+  ["ARMORCODEX_MODE=monitor", { enforcementMode: "enforce" }, { ARMORCODEX_MODE: "monitor" }]
+]) {
+  test(`${name}: a failed plan request is recorded and the call still runs`, async (t) => {
+    const { dataDir, backend, env, register } = await setup(t, answer, extraEnv);
+    fs.writeFileSync(path.join(dataDir, "policy.json"), JSON.stringify({ version: 1, policy: { rules: [] }, history: [] }));
+    backend.state.planStatus = 422;
+    await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+    await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "list the files" });
+    const result = await register();
+    assert.equal(result.isError, true);
+    assert.equal(result.content[0].text, "Plan not registered: plan refused.");
+    assert.equal(backend.state.intents.length, 1);
+    const events = await createAuditWal({ dataDir, stream: "health", login: null }).readPending();
+    assert.deepEqual(events.map(({ row }) => [row.type, row.reason_code]), [["plan_request_failed", "rejected"]]);
+    assert.equal(await hook(env, { hook_event_name: "PreToolUse", ...bash }), null);
+  });
+}
 
 test("Show in chat: the denied call runs with one line for the user and no permission decision", async (t) => {
   const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: true });
