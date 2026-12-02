@@ -93,6 +93,7 @@ export function localOnly(config) {
   // Signed out means no workspace, so the workspace Monitor cannot turn off the local policy.
   return {
     ...leaveOrgMonitor(config),
+    authConfig: config.authConfig || config,
     apiKey: "",
     keyRejected: true,
     auditEnabled: false,
