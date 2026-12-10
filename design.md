@@ -41,7 +41,7 @@ PostToolUse(Bash)
 | `scripts/policy-mcp.mjs` | MCP tools for policy and intent-plan registration |
 | `scripts/lib/engine.mjs` | Hook handlers for Codex events |
 | `scripts/lib/intent-schema.mjs` | Shared intent plan schema |
-| `scripts/lib/intent.mjs` | Token parsing, plan matching, proof helpers |
+| `scripts/lib/intent.mjs` | Token parsing and plan matching |
 | `scripts/lib/policy.mjs` | Local rule parsing and policy evaluation |
 | `scripts/lib/iap-service.mjs` | ArmorIQ backend integration |
 | `scripts/lib/runtime-state.mjs` | File-backed session state |
