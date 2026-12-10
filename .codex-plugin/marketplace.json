@@ -19,7 +19,7 @@
         "source": "local",
         "path": "./plugins/armorcodex"
       },
-      "description": "Intent-based security enforcement for OpenAI Codex: declared plans, policy rules, intent-drift blocking, optional CSRG cryptographic proofs, and audit logging.",
+      "description": "Intent-based security enforcement for OpenAI Codex: declared plans, policy rules, intent-drift blocking, and audit logging.",
       "version": "0.3.9",
       "category": "Security",
       "tags": ["security", "policy", "audit", "intent", "armoriq", "mcp", "hooks"],

@@ -7,7 +7,7 @@ People, review bots and coding agents all review this repo against this file. `C
 Write a test for behaviour that can break and costs us when it does:
 
 - Policy evaluation and the tool matcher (`tests/policy.test.mjs`, `tests/matcher.test.mjs`).
-- Failing closed when a policy is missing, malformed or fails its signature check (`tests/crypto-policy.test.mjs`).
+- Failing closed when a policy is missing or malformed.
 - The installer: installing over an existing install and rewriting `config.toml` (`tests/installer.test.mjs`, `tests/config-defaults.test.mjs`), never touching the real `~/.codex`.
 - File modes on state and credential files (`tests/state-file-mode.test.mjs`).
 - The logic a bug fix changed.

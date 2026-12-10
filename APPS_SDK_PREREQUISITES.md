@@ -305,7 +305,7 @@ Cross-reference our current manifest to what OpenAI documents as supported:
 | `interface.logo` | ✓ | `./assets/icon.png` |
 | `interface.screenshots` | ✗ | **Missing — required** |
 | `interface.defaultPrompt` | ✓ | 3 prompts |
-| `userConfig` | ✓ | 5 fields (api_key, mode, intent_required, crypto_policy_enabled, use_production) |
+| `userConfig` | ✓ | fields include api_key, mode, intent_required, use_production |
 
 ---
 

@@ -92,7 +92,6 @@ Core environment variables:
 | `ARMORCODEX_VALIDITY_SECONDS` | `3600` | Intent token lifetime. Values above 3600 are capped at 3600, the most ArmorIQ issues |
 | `ARMORCODEX_DEBUG` | `false` | Debug logs on stderr |
 | `ARMORCODEX_AUDIT_ENABLED` | true when API key exists | Send audit logs |
-| `ARMORCODEX_CRYPTO_POLICY_ENABLED` | `false` | Enable Merkle policy binding |
 | `ARMORCODEX_OBSERVABILITY_DISABLED` | `false` | Stop sending execution traces; also stops the token usage sync. Same as the `disable_observability` plugin option |
 | `ARMORCODEX_USAGE_SYNC_DISABLED` | `false` | Stop the token usage sync and keep traces. Applies only while observability is on. Same as the `disable_usage_sync` plugin option |
 
@@ -205,6 +204,6 @@ armorCodex/
 │   ├── bootstrap.mjs              # Lazy dependency installer and dispatcher
 │   ├── hook-router.mjs            # Codex hook router
 │   ├── policy-mcp.mjs             # MCP server
-│   └── lib/                       # Policy, intent, IAP, crypto, runtime modules
+│   └── lib/                       # Policy, intent, IAP, runtime modules
 └── tests/
 ```

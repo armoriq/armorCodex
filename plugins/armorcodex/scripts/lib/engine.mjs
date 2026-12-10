@@ -3,18 +3,11 @@ import { addPromptContext, blockPrompt, denyPermissionRequest, denyPreTool, with
 import {
   checkIntentTokenPlan,
   checkToolAgainstPlan,
-  extractAllowedActions,
-  findPlanStepIndices,
-  getSessionTokenUsedStepIndices,
-  parseCsrgProofHeaders,
-  recordSessionTokenUsedStepIndices,
-  resolveCsrgProofsFromToken,
-  validateCsrgProofHeaders
+  findPlanStepIndices
 } from "./intent.mjs";
 import { createIapService } from "./iap-service.mjs";
 import {
   applyPolicyCommand,
-  computePolicyHash,
   evaluatePolicy,
   loadPolicyState,
   parsePolicyTextCommand,
@@ -197,24 +190,6 @@ function protectedWriteReason(norm, toolInput, cwd, config) {
     }
   }
   return "";
-}
-
-function mergeIntentIntoSession(session, intentResponse) {
-  if (!intentResponse || intentResponse.skipped) {
-    return session;
-  }
-  const next = { ...session };
-  if (typeof intentResponse.tokenRaw === "string") {
-    next.intentTokenRaw = intentResponse.tokenRaw;
-  }
-  if (intentResponse.plan && typeof intentResponse.plan === "object") {
-    next.plan = intentResponse.plan;
-    next.allowedActions = Array.from(extractAllowedActions(intentResponse.plan));
-  }
-  if (Number.isFinite(intentResponse.expiresAt)) {
-    next.expiresAt = intentResponse.expiresAt;
-  }
-  return next;
 }
 
 function readIntentTokenRaw(input, session) {
@@ -587,9 +562,7 @@ export async function handlePreToolUse(input, config) {
       plan: pending.plan,
       allowedActions: Array.isArray(pending.allowedActions) ? pending.allowedActions : [],
       expiresAt: pending.expiresAt,
-      planCheck: pending.planCheck,
-      // Reset per-token execution tracking when a new plan replaces the old.
-      intentExecution: undefined
+      planCheck: pending.planCheck
     });
     await saveRuntimeState(config.runtimeFile, runtimeState);
     await unlink(pendingPath).catch(() => {});
@@ -611,24 +584,6 @@ export async function handlePreToolUse(input, config) {
         : `ArmorCodex: MCP server "${mcpServer}" is not approved. The user can approve it by typing \`armor mcp approve ${mcpServer}\`, then \`armor yes\``
     );
     if (deny) return deny;
-  }
-
-  // Crypto policy digest check (Phase 4 integration point)
-  if (config.cryptoPolicyEnabled) {
-    try {
-      const { createCryptoPolicyService } = await import("./crypto-policy.mjs");
-      const cryptoService = createCryptoPolicyService(config);
-      const currentDigest = computePolicyHash(policyState.document);
-      const cachedState = await cryptoService.loadCachedState();
-      if (cachedState?.policyDigest) {
-        const check = cryptoService.verifyPolicyDigest(currentDigest, cachedState.policyDigest);
-        if (!check.valid) {
-          return denyOrAllow(input, config, `ArmorCodex crypto policy mismatch: ${check.reason}`);
-        }
-      }
-    } catch (error) {
-      debugLog(config, `crypto policy check error: ${error}`);
-    }
   }
 
   if (decision.verdict === "block") {
@@ -671,10 +626,6 @@ export async function handlePreToolUse(input, config) {
   let localExpiresAt = session.expiresAt;
   let remoteAllowed = false;
   let tokenCheckMatched = false;
-  const usedStepIndices =
-    intentTokenRaw && localPlan
-      ? getSessionTokenUsedStepIndices(session, intentTokenRaw)
-      : undefined;
 
   // Validate tool against intent token plan
   if (intentTokenRaw) {
@@ -690,70 +641,6 @@ export async function handlePreToolUse(input, config) {
       }
       localPlan = tokenCheck.plan || localPlan;
       remoteAllowed = true;
-    }
-  }
-
-  // --- CSRG proof handling ---
-  const parsedProofs = parseCsrgProofHeaders(input);
-  if (parsedProofs.error) {
-    return denyOrAllow(input, config, parsedProofs.error);
-  }
-  let csrgProofs = parsedProofs.proofs;
-  if (!csrgProofs && intentTokenRaw && localPlan && typeof localPlan === "object") {
-    const resolved = resolveCsrgProofsFromToken({
-      intentTokenRaw,
-      plan: localPlan,
-      toolName,
-      toolParams: toolInput,
-      usedStepIndices
-    });
-    if (resolved) {
-      csrgProofs = resolved;
-    }
-  }
-  const proofError = validateCsrgProofHeaders(
-    csrgProofs,
-    config.requireCsrgProofs &&
-      config.csrgVerifyEnabled &&
-      Boolean(config.verifyStepEndpoint) &&
-      Boolean(intentTokenRaw)
-  );
-  if (proofError) {
-    return denyOrAllow(input, config, proofError);
-  }
-
-  // --- Remote step verification ---
-  if (intentTokenRaw && config.verifyStepEndpoint && config.csrgVerifyEnabled) {
-    try {
-      const iapService = createIapService(config);
-      const verifyResult = await iapService.verifyStep(intentTokenRaw, csrgProofs, toolName);
-      if (!verifyResult.skipped) {
-        remoteAllowed = verifyResult.allowed === true;
-      }
-      if (verifyResult.allowed === false) {
-        return denyOrAllow(
-          input,
-          config,
-          verifyResult.reason || `ArmorCodex intent verification denied for ${toolName}`
-        );
-      }
-      const merged = mergeIntentIntoSession(session, verifyResult);
-      upsertSession(runtimeState, sessionId, merged);
-      localPlan = merged.plan || localPlan;
-      localExpiresAt = merged.expiresAt || localExpiresAt;
-      if (typeof verifyResult.stepIndex === "number") {
-        const indices = usedStepIndices || new Set();
-        indices.add(verifyResult.stepIndex);
-        recordSessionTokenUsedStepIndices(merged, intentTokenRaw, indices);
-      } else if (usedStepIndices && intentTokenRaw) {
-        recordSessionTokenUsedStepIndices(merged, intentTokenRaw, usedStepIndices);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const deny = await denyOrAllow(input, config, `ArmorCodex verify-step failed: ${message}`);
-      if (deny) {
-        return deny;
-      }
     }
   }
 

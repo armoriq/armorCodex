@@ -44,10 +44,6 @@ function pairedRow(backend) {
 const ENDPOINT_VARIABLES = {
   proxyEndpoint: ["proxy", "PROXY_ENDPOINT or ARMORCODEX_PROXY_ENDPOINT"],
   iapEndpoint: ["IAP", "IAP_ENDPOINT or ARMORCODEX_IAP_ENDPOINT"],
-  csrgEndpoint: [
-    "CSRG endpoint",
-    "CSRG_URL, IAP_ENDPOINT or ARMORCODEX_IAP_ENDPOINT",
-  ],
 };
 
 export function requireEndpoint(config, name) {
@@ -82,7 +78,6 @@ function resolveEndpoints(env) {
       firstSet(env, "ARMORCODEX_PROXY_ENDPOINT", "PROXY_ENDPOINT") ||
       paired?.proxy ||
       "",
-    csrgEndpoint: pluginOpt(env, "CSRG_ENDPOINT", "CSRG_URL") || iapEndpoint,
   };
 }
 
@@ -157,7 +152,7 @@ export function loadSettings(env = process.env) {
   const mode = (
     pluginOpt(env, "MODE", "ARMORCODEX_MODE") || "enforce"
   ).toLowerCase();
-  const { backendEndpoint, iapEndpoint, proxyEndpoint, csrgEndpoint } =
+  const { backendEndpoint, iapEndpoint, proxyEndpoint } =
     resolveEndpoints(env);
 
   // Data directory: prefer plugin-injected storage, then
@@ -201,7 +196,6 @@ export function loadSettings(env = process.env) {
     backendEndpoint,
     iapEndpoint,
     proxyEndpoint,
-    csrgEndpoint,
 
     observabilityDisabled,
     usageSyncDisabled,
@@ -210,9 +204,6 @@ export function loadSettings(env = process.env) {
 
     useSdkIntent: parseBoolean(env.ARMORCODEX_USE_SDK_INTENT, true),
     intentEndpoint: env.ARMORCODEX_INTENT_URL?.trim() || "",
-    verifyStepEndpoint:
-      env.ARMORCODEX_VERIFY_STEP_URL?.trim() ||
-      `${backendEndpoint}/iap/verify-step`,
     validitySeconds: Math.min(parseInteger(env.ARMORCODEX_VALIDITY_SECONDS, 3600), 3600),
     timeoutMs,
     // One attempt per tool call is usually right — a hung backend shouldn't
@@ -237,13 +228,6 @@ export function loadSettings(env = process.env) {
         undefined,
       true,
     ),
-    // CSRG verification disabled by default until tenant OPA policies are
-    // configured to allow Codex tools. The OPA default-deny behavior
-    // blocks all tools when no matching policy exists. Enable once your
-    // tenant has allow-rules for the tools Codex uses.
-    requireCsrgProofs: parseBoolean(env.REQUIRE_CSRG_PROOFS, false),
-    csrgVerifyEnabled: parseBoolean(env.CSRG_VERIFY_ENABLED, false),
-
     // Policy management
     policyUpdateEnabled: parseBoolean(
       env.ARMORCODEX_POLICY_UPDATE_ENABLED,
@@ -258,15 +242,6 @@ export function loadSettings(env = process.env) {
       true,
     ),
 
-    // Crypto policy binding (Merkle tree)
-    cryptoPolicyEnabled: parseBoolean(
-      pluginOpt(
-        env,
-        "CRYPTO_POLICY_ENABLED",
-        "ARMORCODEX_CRYPTO_POLICY_ENABLED",
-      ) || undefined,
-      false,
-    ),
 
     // Audit logging
     auditEnabled: parseBoolean(env.ARMORCODEX_AUDIT_ENABLED, null),
