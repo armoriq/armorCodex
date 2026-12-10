@@ -19,7 +19,6 @@ before(() => {
     apiKey: "",
     useSdkIntent: false,
     intentEndpoint: "",
-    verifyStepEndpoint: ""
   };
   assert.equal(config.mode, "monitor");
   assert.equal(config.dataDir, path.join(home, ".codex", "armorcodex"));

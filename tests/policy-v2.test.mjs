@@ -60,7 +60,6 @@ async function config(url, overrides = {}) {
     auditEnabled: false,
     intentRequired: false,
     planningEnabled: false,
-    cryptoPolicyEnabled: false,
     sanitize: { maxChars: 2000, maxDepth: 4, maxKeys: 50, maxItems: 50 },
     ...overrides
   };

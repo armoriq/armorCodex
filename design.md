@@ -24,7 +24,6 @@ PreToolUse(Bash)
   -> consume pending-plan.json
   -> evaluate policy
   -> verify local/signed intent
-  -> optionally verify CSRG proof / IAP step
   -> allow or deny command
 
 PermissionRequest(Bash)

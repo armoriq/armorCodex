@@ -52,7 +52,6 @@ const STATE_NAMES = [
   "policy.json",
   "runtime.json",
   "backend-posture.json",
-  "crypto-policy-state.json",
   "policy-bundle.json",
   "policy-pending.json",
   "policy-profiles.json",
@@ -67,7 +66,7 @@ const STATE_NAMES = [
 ];
 const STATE_PATTERN = /^(pending-plan\..+\.json|obs-turn\..+\.ndjson)$/;
 const POLICY_ADMIN =
-  /armor-policy-commands|handleArmorPolicyCommand|applyPolicyCommand|persistNextState|stageAndFormat|policy-pending|crypto-policy-state/i;
+  /armor-policy-commands|handleArmorPolicyCommand|applyPolicyCommand|persistNextState|stageAndFormat|policy-pending/i;
 const INTERPRETERS = new Set([
   "node",
   "nodejs",
