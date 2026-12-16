@@ -6,7 +6,7 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [0.3.11] - 2026-12-16
 
-- fix(policy): delete the CSRG `/intent` and `/verify/action` clients, so a crypto policy change no longer calls CSRG. Production CSRG is about to require conmap's credential on `/intent`, which would make every policy change from an older copy fail (#363)
+- Removed the unused CSRG client code. The crypto_policy_enabled option and the ARMORCODEX_CRYPTO_POLICY_ENABLED, CSRG_VERIFY_ENABLED, REQUIRE_CSRG_PROOFS, ARMORCODEX_VERIFY_STEP_URL, CSRG_ENDPOINT and CSRG_URL settings are now ignored (#363).
 
 ## [0.3.10] - 2026-11-30
 
