@@ -4,6 +4,10 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-16
+
+- fix(policy): delete the CSRG `/intent` and `/verify/action` clients, so a crypto policy change no longer calls CSRG. Production CSRG is about to require conmap's credential on `/intent`, which would make every policy change from an older copy fail (#363)
+
 ## [0.3.10] - 2026-11-30
 
 - Workspace v2 folder rules now cover direct file reads and shell calls that name a file path (#357).

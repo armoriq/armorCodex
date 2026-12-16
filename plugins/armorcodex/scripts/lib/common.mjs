@@ -332,19 +332,6 @@ export function readString(value) {
   return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
-export function parseStepIndex(value) {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string") {
-    const parsed = Number.parseInt(value.trim(), 10);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return null;
-}
-
 export function sha256Hex(value) {
   return createHash("sha256").update(value).digest("hex");
 }

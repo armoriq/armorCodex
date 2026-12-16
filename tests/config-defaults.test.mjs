@@ -11,21 +11,18 @@ const PRODUCTION = {
   backendEndpoint: "https://api.armoriq.ai",
   iapEndpoint: "https://iap.armoriq.ai",
   proxyEndpoint: "https://proxy.armoriq.ai",
-  csrgEndpoint: "https://iap.armoriq.ai",
 };
 
 const STAGING = {
   backendEndpoint: "https://staging-api.armoriq.ai",
   iapEndpoint: "https://iap-staging.armoriq.ai",
   proxyEndpoint: "https://cloud-run-proxy.armoriq.io",
-  csrgEndpoint: "https://iap-staging.armoriq.ai",
 };
 
 const LOCAL = {
   backendEndpoint: "http://127.0.0.1:3000",
   iapEndpoint: "http://127.0.0.1:8080",
   proxyEndpoint: "http://127.0.0.1:3001",
-  csrgEndpoint: "http://127.0.0.1:8080",
 };
 
 const BY_ENV = { production: PRODUCTION, staging: STAGING, local: LOCAL };
@@ -35,7 +32,6 @@ function endpoints(config) {
     backendEndpoint: config.backendEndpoint,
     iapEndpoint: config.iapEndpoint,
     proxyEndpoint: config.proxyEndpoint,
-    csrgEndpoint: config.csrgEndpoint,
   };
 }
 
@@ -103,7 +99,6 @@ test("per-endpoint overrides still win over the staging table", () => {
     backendEndpoint: "http://127.0.0.1:3930",
     iapEndpoint: "http://127.0.0.1:3931",
     proxyEndpoint: "http://127.0.0.1:3932",
-    csrgEndpoint: "http://127.0.0.1:3931",
   });
 });
 
