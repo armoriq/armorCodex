@@ -56,8 +56,7 @@ Improvements added during the Codex port that haven't been backported to ArmorCl
 These pieces are functionally equivalent on both sides — the same code with `armorClaude`/`claude-code` renamed to `armorCodex`/`codex`.
 
 - Intent plan schema (`intent-schema.mjs`) — same Zod schema, same normalization.
-- IAP service client (`iap-service.mjs`) — byte-identical (`verifyStep`, `verifyWithCsrg`, `createAuditLog`).
-- CSRG cryptographic policy binding (`crypto-policy.mjs`) — byte-identical.
+- IAP service client (`iap-service.mjs`) — byte-identical (`createAuditLog`).
 - Runtime state management (`runtime-state.mjs`) — byte-identical.
 - Policy evaluator core logic (`policy.mjs`) — same matching rules, only ArmorCodex adds tool-name sanitization.
 - MCP tools — both expose `register_intent_plan`, `policy_read`, `policy_update` with the same shapes.

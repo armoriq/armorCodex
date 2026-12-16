@@ -4,6 +4,10 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.3.11] - 2026-12-16
+
+- Removed the unused CSRG client code. The crypto_policy_enabled option and the ARMORCODEX_CRYPTO_POLICY_ENABLED, CSRG_VERIFY_ENABLED, REQUIRE_CSRG_PROOFS, ARMORCODEX_VERIFY_STEP_URL, CSRG_ENDPOINT and CSRG_URL settings are now ignored (#363).
+
 ## [0.3.10] - 2026-11-30
 
 - Workspace v2 folder rules now cover direct file reads and shell calls that name a file path (#357).
