@@ -269,7 +269,6 @@ function localOverrides(settings, env) {
     !settings.policyV2Enabled && "ARMORCODEX_POLICY_V2=false",
     !settings.mcpDenyByDefault && "ARMORCODEX_MCP_DENY_BY_DEFAULT=false",
     !settings.intentRequired && "ARMORCODEX_INTENT_REQUIRED=false",
-    !settings.verifySsl && "ARMORCODEX_VERIFY_SSL=false",
     backendVariable,
     env.ARMORCODEX_POLICY_FILE?.trim() && "ARMORCODEX_POLICY_FILE"
   ].filter(Boolean);
