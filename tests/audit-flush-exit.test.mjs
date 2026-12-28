@@ -63,6 +63,7 @@ async function startServerWithQueuedRows(t, { delayMs = 0, failFirst = 0, rows }
     },
     stdio: ["pipe", "pipe", "pipe"]
   });
+  t.after(() => child.kill("SIGKILL"));
   let stderr = "";
   child.stderr.on("data", (chunk) => (stderr += chunk));
   const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
