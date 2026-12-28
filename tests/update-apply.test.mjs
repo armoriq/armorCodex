@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -539,10 +540,9 @@ test("a staged tree carries the marker bootstrap needs to skip a reinstall", asy
   const paths = stagePaths(installHome);
   await stageUpdate({ installHome, tag: "v0.4.0", gitUrl: `file://${repo}`, env: withPath(binDir) });
 
-  assert.equal(
-    readFileSync(join(paths.staged, "plugins", "armorcodex", "node_modules", ".armorcodex-installed"), "utf8"),
-    "0.4.0"
-  );
+  const staged = join(paths.staged, "plugins", "armorcodex");
+  const lockHash = createHash("sha256").update(readFileSync(join(staged, "package-lock.json"))).digest("hex").slice(0, 16);
+  assert.equal(readFileSync(join(staged, "node_modules", ".armorcodex-installed"), "utf8"), `0.4.0+${lockHash}`);
 });
 
 test("an install reached through a symlinked path still swaps", async (t) => {

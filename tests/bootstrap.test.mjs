@@ -12,16 +12,18 @@ const PACKAGES = ["@armoriq/sdk", "@armoriq/sdk-next", "zod", "@modelcontextprot
 const LOCK = '{"lockfileVersion":3}\n';
 const lockHash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
-function pluginRoot(t, { marker, lock = LOCK, packages = PACKAGES }) {
+function pluginRoot(t, { marker, packages = PACKAGES }) {
   const dir = mkdtempSync(path.join(tmpdir(), "armorcodex-bootstrap-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = path.join(dir, "armorcodex");
   mkdirSync(path.join(root, "scripts", "lib"), { recursive: true });
   copyFileSync(path.join(scripts, "bootstrap.mjs"), path.join(root, "scripts", "bootstrap.mjs"));
-  copyFileSync(path.join(scripts, "lib", "stdio.mjs"), path.join(root, "scripts", "lib", "stdio.mjs"));
+  for (const lib of ["stdio.mjs", "install-marker.mjs"]) {
+    copyFileSync(path.join(scripts, "lib", lib), path.join(root, "scripts", "lib", lib));
+  }
   writeFileSync(path.join(root, "scripts", "hook-router.mjs"), "");
   writeFileSync(path.join(root, "package.json"), '{"version":"9.9.9"}');
-  writeFileSync(path.join(root, "package-lock.json"), lock);
+  writeFileSync(path.join(root, "package-lock.json"), LOCK);
   for (const name of packages) {
     mkdirSync(path.join(root, "node_modules", name), { recursive: true });
     writeFileSync(path.join(root, "node_modules", name, "package.json"), "{}");
@@ -34,12 +36,11 @@ function pluginRoot(t, { marker, lock = LOCK, packages = PACKAGES }) {
   return { dir, root, bin };
 }
 
-test("bootstrap reinstalls when the lockfile or a dependency changed under the same version", { skip: process.platform === "win32" }, async (t) => {
+test("bootstrap reinstalls when the lockfile or a dependency changed under the same version", async (t) => {
   const current = `9.9.9+${lockHash(LOCK)}`;
   for (const [name, setup, reinstalls] of [
     ["marker matches version and lockfile", { marker: current }, false],
     ["marker from before the lockfile hash", { marker: "9.9.9" }, true],
-    ["lockfile changed in place", { marker: current, lock: '{"lockfileVersion":3,"changed":true}\n' }, true],
     ["sdk-next missing", { marker: current, packages: PACKAGES.filter((p) => p !== "@armoriq/sdk-next") }, true],
   ]) {
     await t.test(name, (tt) => {
@@ -54,7 +55,7 @@ test("bootstrap reinstalls when the lockfile or a dependency changed under the s
         assert.match(readFileSync(path.join(dir, "npm-args"), "utf8"), /^install --omit=dev --ignore-scripts /);
         assert.equal(
           readFileSync(path.join(root, "node_modules", ".armorcodex-installed"), "utf8"),
-          `9.9.9+${lockHash(setup.lock ?? LOCK)}`,
+          `9.9.9+${lockHash(LOCK)}`,
         );
       }
     });

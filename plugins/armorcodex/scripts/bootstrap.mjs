@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { existsSync, writeFileSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installMarker } from "./lib/install-marker.mjs";
 import { routeConsoleToStderr } from "./lib/stdio.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -15,20 +15,11 @@ const packageFiles = [
   path.join(pluginRoot, "node_modules", "@modelcontextprotocol", "sdk", "package.json"),
 ];
 
-function expectedMarker() {
-  const pkg = JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8"));
-  const lockFile = path.join(pluginRoot, "package-lock.json");
-  const lock = existsSync(lockFile)
-    ? createHash("sha256").update(readFileSync(lockFile)).digest("hex").slice(0, 16)
-    : "no-lock";
-  return `${pkg.version}+${lock}`;
-}
-
 function installedOk() {
   if (!existsSync(installedMarker)) return false;
   if (!packageFiles.every(existsSync)) return false;
   try {
-    return readFileSync(installedMarker, "utf8").trim() === expectedMarker();
+    return readFileSync(installedMarker, "utf8").trim() === installMarker(pluginRoot);
   } catch {
     return false;
   }
@@ -46,7 +37,7 @@ if (!installedOk()) {
     process.exit(1);
   }
   try {
-    writeFileSync(installedMarker, expectedMarker(), "utf8");
+    writeFileSync(installedMarker, installMarker(pluginRoot), "utf8");
   } catch {}
 }
 
