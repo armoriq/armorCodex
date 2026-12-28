@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { appendNdjsonLine, tryFileLock, writeJson, writePrivateFile } from "../plugins/armorcodex/scripts/lib/fs-store.mjs";
 import { createAuditWal } from "../plugins/armorcodex/scripts/lib/audit-wal.mjs";
 import { handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { loadRuntimeState, saveRuntimeState, updateRuntimeLocked, upsertSession } from "../plugins/armorcodex/scripts/lib/runtime-state.mjs";
 
 process.umask(0o022);
 
@@ -66,6 +67,46 @@ test("runtime.json holding the prompt is owner-only", async () => {
   const saved = JSON.parse(await readFile(runtimeFile, "utf8"));
   assert.equal(saved.sessions["s-mode"].lastPrompt, "deploy with token abc123");
   assert.equal(await modeOf(runtimeFile), 0o600);
+});
+
+// regression: #371
+test("two copies of runtime.json saved one after the other keep both copies' changes", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorcodex-mode-"));
+  const runtimeFile = path.join(tmp, "runtime.json");
+  const now = Math.floor(Date.now() / 1000);
+  await writeJson(runtimeFile, {
+    sessions: { a: { updatedAt: now }, b: { updatedAt: now }, c: { updatedAt: now } },
+    discoveredTools: []
+  });
+  const first = await loadRuntimeState(runtimeFile);
+  const second = await loadRuntimeState(runtimeFile);
+  upsertSession(first, "a", { lastPrompt: "from the first" });
+  first.discoveredTools.push("Read");
+  upsertSession(second, "b", { lastPrompt: "from the second" });
+  delete second.sessions.c;
+  await saveRuntimeState(runtimeFile, first);
+  await saveRuntimeState(runtimeFile, second);
+  const saved = JSON.parse(await readFile(runtimeFile, "utf8"));
+  assert.equal(saved.sessions.a.lastPrompt, "from the first");
+  assert.equal(saved.sessions.b.lastPrompt, "from the second");
+  assert.equal(saved.sessions.c, undefined);
+  assert.deepEqual(saved.discoveredTools, ["Read"]);
+});
+
+// regression: #371
+test("a save keeps a session field another writer set after this copy was loaded", async () => {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorcodex-mode-"));
+  const runtimeFile = path.join(tmp, "runtime.json");
+  await writeJson(runtimeFile, { sessions: { s: { updatedAt: Math.floor(Date.now() / 1000) } }, discoveredTools: [] });
+  const hook = await loadRuntimeState(runtimeFile);
+  await updateRuntimeLocked(runtimeFile, (state) => {
+    state.sessions.s.keeper = { status: "minted" };
+  });
+  upsertSession(hook, "s", { lastPrompt: "from the hook" });
+  await saveRuntimeState(runtimeFile, hook);
+  const saved = JSON.parse(await readFile(runtimeFile, "utf8"));
+  assert.deepEqual(saved.sessions.s.keeper, { status: "minted" });
+  assert.equal(saved.sessions.s.lastPrompt, "from the hook");
 });
 
 test("writeJson replaces a world-readable file with an owner-only one", async () => {
