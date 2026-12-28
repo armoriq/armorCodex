@@ -1,44 +1,4 @@
 import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
-import { CLIENT } from "./client-identity.mjs";
-import { requireEndpoint } from "./config.mjs";
-import { sdkModule } from "./sdk.mjs";
-
-const sdkClientCache = new Map();
-
-function buildSdkClientKey(config) {
-  return [
-    config.apiKey,
-    config.userId,
-    config.agentId,
-    config.contextId,
-    config.iapEndpoint,
-    config.proxyEndpoint,
-    config.backendEndpoint
-  ].join("|");
-}
-
-export function getSdkClient(config) {
-  const key = buildSdkClientKey(config);
-  const cached = sdkClientCache.get(key);
-  if (cached) {
-    return cached;
-  }
-  const client = new (sdkModule("client").ArmorIQClient)({
-    apiKey: config.apiKey,
-    userId: config.userId,
-    agentId: config.agentId,
-    contextId: config.contextId,
-    iapEndpoint: requireEndpoint(config, "iapEndpoint"),
-    proxyEndpoint: requireEndpoint(config, "proxyEndpoint"),
-    backendEndpoint: config.backendEndpoint,
-    timeout: config.timeoutMs,
-    maxRetries: config.maxRetries,
-    verifySsl: config.verifySsl,
-    client: CLIENT
-  });
-  sdkClientCache.set(key, client);
-  return client;
-}
 
 export function extractPlanFromIntentToken(raw) {
   if (typeof raw !== "string" || !raw.trim()) {

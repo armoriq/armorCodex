@@ -211,7 +211,7 @@ async function sendLatency(job, session) {
   });
   for (const payload of payloads) {
     if (Date.now() > job.deadline) return { reason: "out of time for this pass" };
-    const res = await job.client.recordTokenLatency(payload);
+    const res = await job.client.recordTokenLatency(payload, { timeoutMs: job.config.timeoutMs });
     if (!res.ok) return res;
   }
   return null;

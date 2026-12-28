@@ -11,9 +11,6 @@ const libDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "pl
 
 const USED = {
   credentials: ["loadLoginContext"],
-  client: ["ArmorIQClient"],
-  turn_latency: ["codexTurnLatencies", "turnLatencyPayloads"],
-  usage_sync: ["MAX_BATCH_BYTES", "MAX_BATCH_ENTRIES", "MAX_BATCH_SNAPSHOTS", "usageCallRecords"],
   observability: ["ArmorIQTelemetryRuntime", "OtelSession"],
   _version: ["VERSION"],
 };

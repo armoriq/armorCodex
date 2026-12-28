@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
@@ -13,11 +13,13 @@ import {
   count,
   env,
   GENERATION,
+  HANG,
   home,
   isoAgo,
   KEY,
   meta,
   model,
+  refuse,
   rolloutPath,
   run,
   WORKER,
@@ -69,11 +71,11 @@ const modeOf = (file) => statSync(file).mode & 0o777;
 
 test("a Stop posts its own session while the usage worker is held on a backlog", async () => {
   await withSession(isoAgo(3 * 3_600_000), async (b, h) => {
-    const held = [];
-    b.onBatch = (res, body) => Boolean(body.runId) && held.push(res) > 0;
+    let held = 0;
+    b.onBatch = (body) => (body.runId ? (held++, HANG) : null);
     for (let i = 0; i < 30; i++) session(h, isoAgo(2 * 3_600_000 + i * 1000), [count(isoAgo(2 * 3_600_000), 3, 1)]);
     const scan = run(WORKER, env(h, b.url));
-    await until(() => held.length > 0, "the worker's first held batch");
+    await until(() => held > 0, "the worker's first held batch");
     const at = isoAgo(60_000);
     const target = session(h, at, [count(at, 20_000, 500, 12_000, 100), count(at, 50_000, 1790, 40_000, 400)]);
     await stop(h, b.url, target.id, target.file);
@@ -82,7 +84,6 @@ test("a Stop posts its own session while the usage worker is held on a backlog",
     assert.deepEqual([hour.usageDate, hour.usageHour, total(hour)], [at.slice(0, 10), Number(at.slice(11, 13)), 51_790]);
     assert.equal(b.batches[0].generation, GENERATION);
     assert.equal(b.batches.filter((x) => x.runId).flatMap((x) => x.snapshots).length, 30);
-    for (const res of held) res.socket.destroy();
     await scan;
   });
 });
@@ -120,10 +121,9 @@ test("a session that spans the login posts only the usage dated after it", async
 
 test("a batch the backend committed is sent again once with the same id and bytes when its reply is lost", async () => {
   await withSession(isoAgo(3 * 3_600_000), async (b, h) => {
-    b.onBatch = (res) => {
+    b.onBatch = () => {
       b.onBatch = null;
-      res.socket.destroy();
-      return true;
+      return HANG;
     };
     const s = session(h, isoAgo(120_000), [count(isoAgo(120_000), 7)]);
     await stop(h, b.url, s.id, s.file);
@@ -142,12 +142,9 @@ test("a batch the backend committed is sent again once with the same id and byte
 test("a batch the backend refuses for good is set aside with its reason and the next capture is sent", async () => {
   await withSession(isoAgo(3 * 3_600_000), async (b, h) => {
     let refusedId;
-    b.onBatch = (res, body) => {
+    b.onBatch = (body) => {
       refusedId ??= body.batchId;
-      if (body.batchId !== refusedId) return false;
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ message: "usageHour must be a UTC hour" }));
-      return true;
+      return body.batchId === refusedId ? refuse(400, "usageHour must be a UTC hour") : null;
     };
     const s = session(h, isoAgo(120_000), [count(isoAgo(120_000), 7)]);
     await stop(h, b.url, s.id, s.file);
@@ -187,8 +184,7 @@ test("a Stop uploads nothing while the usage sync is off, and keeps its state an
       const res = await stop(h, b.url, s.id, s.file, off);
       assert.equal(res.code, 0, res.stderr);
     }
-    await new Promise((r) => setTimeout(r, 1000));
-    assert.equal(b.batches.length, 0);
+    assert.equal(existsSync(path.join(h, "data", "usage-live")), false);
     await stop(h, b.url, s.id, s.file);
     await until(() => b.batches.length === 1, "the batch");
     const files = await settled(h, s.id);
@@ -202,12 +198,7 @@ test("a batch refused for good is retried hour by hour, only the refused hour is
   await withSession(isoAgo(3 * 3_600_000), async (b, h) => {
     const bad = isoAgo(2 * 3_600_000);
     const isBad = (s) => s.usageDate === bad.slice(0, 10) && s.usageHour === Number(bad.slice(11, 13));
-    b.onBatch = (res, body) => {
-      if (!body.snapshots.some(isBad)) return false;
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ message: "usageHour must be a UTC hour" }));
-      return true;
-    };
+    b.onBatch = (body) => (body.snapshots.some(isBad) ? refuse(400, "usageHour must be a UTC hour") : null);
     const s = session(h, bad, [count(bad, 4), count(isoAgo(60_000), 10)]);
     await stop(h, b.url, s.id, s.file);
     const alone = (x) => x.snapshots.length === 1 && !isBad(x.snapshots[0]);

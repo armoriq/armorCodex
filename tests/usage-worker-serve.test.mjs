@@ -14,6 +14,7 @@ import {
   home,
   meta,
   model,
+  refuse,
   ROUTER,
   rolloutPath,
   run,
@@ -75,7 +76,6 @@ const reportsOf = (b, mode) => b.reports.filter((r) => r.mode === mode);
 
 async function withServing(fn) {
   const b = await backend();
-  b.release();
   const h = home(b.url, at(0));
   const cleanup = [];
   try {
@@ -89,11 +89,9 @@ async function withServing(fn) {
 }
 
 const busyOnce = (b, retryAfter) => {
-  b.onBatch = (res) => {
+  b.onBatch = () => {
     b.onBatch = null;
-    res.writeHead(503, { "content-type": "application/json", "retry-after": retryAfter });
-    res.end(JSON.stringify({ message: "busy" }));
-    return true;
+    return refuse(503, "busy", { "retry-after": retryAfter });
   };
 };
 

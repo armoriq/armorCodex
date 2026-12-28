@@ -5,9 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
-import { getSdkClient } from "../plugins/armorcodex/scripts/lib/intent.mjs";
-import { signIn, withHome } from "./helpers/login.mjs";
+import { signIn } from "./helpers/login.mjs";
 
 const requirePlugin = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
 const build = requirePlugin("@armoriq/sdk/dist/_build_env.js");
@@ -21,27 +19,6 @@ const SANDBOX = fileURLToPath(new URL("./helpers/mcp-sandbox.mjs", import.meta.u
 function tempHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-config-once-"));
 }
-
-test("building the SDK client leaves ARMORIQ_ENV and the saved login in place", () => {
-  const before = process.env.ARMORIQ_ENV;
-  delete process.env.ARMORIQ_ENV;
-  const home = signIn(tempHome(), { backend: DEFAULT_BACKEND, apiKey: KEY });
-  try {
-    withHome(home, () => {
-      const first = loadConfig(process.env);
-      assert.equal(first.apiKey, KEY);
-      getSdkClient(first);
-      assert.equal(process.env.ARMORIQ_ENV, undefined);
-      const second = loadConfig(process.env);
-      assert.equal(second.backendEndpoint, DEFAULT_BACKEND);
-      assert.equal(second.apiKey, KEY);
-    });
-  } finally {
-    if (before === undefined) delete process.env.ARMORIQ_ENV;
-    else process.env.ARMORIQ_ENV = before;
-    fs.rmSync(home, { recursive: true, force: true });
-  }
-});
 
 async function startServer(home, env = {}) {
   const transport = new StdioClientTransport({

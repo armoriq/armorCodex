@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { plugin } from "./edge.mjs";
 import { readJson, withFileLock, writeJson } from "./fs-store.mjs";
 import { validHistory } from "./login-ownership.mjs";
-import { sdkModule } from "./sdk.mjs";
 import { captureCodexSession, listSessions, rolloutOf } from "./rollout-session.mjs";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -121,7 +121,7 @@ const encoded = (value) => Buffer.byteLength(JSON.stringify(value));
 function parts(snapshot) {
   const { calls = [], ...sent } = snapshot;
   const session = { sessionId: sent.sessionId, repo: sent.repo, armored: sent.armored };
-  const { MAX_BATCH_ENTRIES, usageCallRecords } = sdkModule("usage_sync");
+  const { MAX_BATCH_ENTRIES, usageCallRecords } = plugin();
   const records = usageCallRecords(calls);
   const chunks = [];
   for (let i = 0; i < records.length; i += MAX_BATCH_ENTRIES) chunks.push(records.slice(i, i + MAX_BATCH_ENTRIES));
@@ -155,7 +155,7 @@ const partSize = (part) => ({
 });
 
 function fits(count, part, size) {
-  const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS } = sdkModule("usage_sync");
+  const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS } = plugin();
   const newSession = part.records.length && !count.sessions.has(part.session.sessionId) ? 1 : 0;
   return (
     count.snapshots + size.snapshots <= MAX_BATCH_SNAPSHOTS &&
