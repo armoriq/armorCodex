@@ -244,6 +244,16 @@ async function run() {
     }
   );
 
+  let keeperRun = null;
+  const tickKeeper = () =>
+    (keeperRun ??= keepSessions(currentConfig())
+      .catch((err) => {
+        process.stderr.write(`[armorcodex-policy] keeper: ${err instanceof Error ? err.message : err}\n`);
+      })
+      .finally(() => {
+        keeperRun = null;
+      }));
+
   server.registerTool(
     "register_intent_plan",
     {
@@ -291,6 +301,7 @@ async function run() {
       const policyHash = login ? computePolicyHash((await loadPolicyState(config.policyFile)).document) : "";
       await recordPlan(config, sessionId, plan, { login, policyHash });
       if (login) {
+        tickKeeper();
         return toTextResult(
           `Intent registered: ${plan.steps.length} steps. ArmorCodex enforces this plan now and asks ArmorIQ for its token in the background. ` +
             `If ArmorIQ refuses the plan or sends no token within ${PENDING_DEADLINE_MS / 1000} s, tool calls that are not read-only are blocked with the reason.`,
@@ -332,15 +343,6 @@ async function run() {
       }));
   setInterval(revalidateBundles, BUNDLE_REVALIDATE_MS).unref();
 
-  let keeperRun = null;
-  const tickKeeper = () =>
-    (keeperRun ??= keepSessions(currentConfig())
-      .catch((err) => {
-        process.stderr.write(`[armorcodex-policy] keeper: ${err instanceof Error ? err.message : err}\n`);
-      })
-      .finally(() => {
-        keeperRun = null;
-      }));
   setInterval(tickKeeper, KEEPER_TICK_MS).unref();
 
   let stopping;

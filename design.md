@@ -18,16 +18,18 @@ UserPromptSubmit
 register_intent_plan MCP tool
   -> validate canonical plan schema
   -> record the plan and a keeper request in runtime.json
+  -> run a keeper tick at once
 
 policy MCP server, every 5 s
   -> SDK keeper mints, refreshes or re-anchors the session's token
   -> a 4xx refusal of the mint marks the session refused until a plan is registered
+  -> send the revokes SessionEnd queued for this login
 
 PreToolUse(Bash)
   -> read the session's plan and token from runtime.json
   -> evaluate policy
   -> deny non-read calls when the token was refused, revoked, too large, or not issued or re-anchored within 60 s
-  -> verify local/signed intent
+  -> verify local/signed intent (the registered plan while the token is pending)
   -> allow or deny command
 
 PermissionRequest(Bash)
@@ -35,6 +37,9 @@ PermissionRequest(Bash)
 
 PostToolUse(Bash)
   -> send best-effort audit log when ArmorIQ credentials exist
+
+SessionEnd
+  -> queue a revoke of the session's live token, tagged with its login
 ```
 
 ## Modules

@@ -42,6 +42,7 @@ import {
 } from "./org-mode.mjs";
 import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
 import { keeperBlockReason, keeperProblem } from "./session-store.mjs";
+import { queueRevoke } from "./keeper-session.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
 import {
   approvedHold,
@@ -833,7 +834,10 @@ export async function handleSessionEnd(input, config) {
   await dropWouldBe(config, sessionId).catch(() => {});
 
   const runtimeState = await loadRuntimeState(config.runtimeFile);
-  // Remove the session entirely
+  const keeper = runtimeState.sessions[sessionId]?.keeper;
+  if (Number(keeper?.state?.token?.expiresAt) > nowEpochSeconds()) {
+    await queueRevoke(config, keeper.state.token, "armorcodex:session-ended", keeper.login);
+  }
   if (runtimeState.sessions && runtimeState.sessions[sessionId]) {
     delete runtimeState.sessions[sessionId];
   }

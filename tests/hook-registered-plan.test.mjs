@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { handlePreToolUse, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { fileURLToPath } from "node:url";
+import { handlePreToolUse, handleSessionEnd, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { normalizeIntentPlan } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
 import {
   keepSessions,
@@ -14,9 +15,13 @@ import {
   runtimeSessionStore
 } from "../plugins/armorcodex/scripts/lib/session-store.mjs";
 
-const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk-next/plugin/testing"
-);
+import { signIn } from "./helpers/login.mjs";
+
+const requirePlugin = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
+const { startStandIn } = requirePlugin("@armoriq/sdk-next/plugin/testing");
+const { Client } = requirePlugin("@modelcontextprotocol/sdk/client/index.js");
+const { StdioClientTransport } = requirePlugin("@modelcontextprotocol/sdk/client/stdio.js");
+const SERVER = fileURLToPath(new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url));
 
 const PLAN = normalizeIntentPlan({
   goal: "edit a file and track progress",
@@ -174,25 +179,27 @@ test("PreToolUse with no registered plan denies without asking for a token", asy
   assert.match(output.hookSpecificOutput.permissionDecisionReason, /register_intent_plan/);
 });
 
+const minted = () => ({
+  status: 200,
+  body: {
+    success: true,
+    jwt_token: "jwt-1",
+    plan_id: "plan-1",
+    plan_hash: "hash-1",
+    expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    policy_validation: {
+      validated: true,
+      allowed_tools: ["Bash"],
+      denied_tools: ["apply_patch"],
+      denied_reasons: ["apply_patch: block:no-edits"],
+      default_enforcement_action: "block"
+    }
+  }
+});
+
 test("the keeper mints a recorded plan once and PreToolUse enforces the token's plan check", async (t) => {
   const { config, standIn, login } = await setup(t);
-  standIn.answer("mint", () => ({
-    status: 200,
-    body: {
-      success: true,
-      jwt_token: "jwt-1",
-      plan_id: "plan-1",
-      plan_hash: "hash-1",
-      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-      policy_validation: {
-        validated: true,
-        allowed_tools: ["Bash"],
-        denied_tools: ["apply_patch"],
-        denied_reasons: ["apply_patch: block:no-edits"],
-        default_enforcement_action: "block"
-      }
-    }
-  }));
+  standIn.answer("mint", minted);
   await recordPlan(config, "s3", PLAN, { login, policyHash: "abc" });
   await keepSessions(config);
   await keepSessions(config);
@@ -227,9 +234,10 @@ test("registering a plan settles the session's keeper record", async (t) => {
   const hour = Math.floor(Date.now() / 1000) + 3600;
   const rows = [
     ["no record yet", () => undefined, "pending", "", 0],
-    ["the same plan active and idle past a token lifetime", (login) => ({ ...tokenFor(PLAN, login, hour), lastActivityAt: 0 }), "active", "x", 0],
+    ["the same plan active and idle past a token lifetime", (login) => ({ ...tokenFor(PLAN, login, hour), lastActivityAt: 0 }), "active", "jwt-old", 0],
     ["an active token on another plan", (login) => tokenFor(OTHER_PLAN, login, hour), "pending_reanchor", "", 0],
-    ["a revoked session", (login) => ({ generation: 3, lastActivityAt: 0, login, state: { kind: "revoked", at: 1 } }), "pending", "", 0],
+    ["a revoked session on the same plan", (login) => ({ generation: 3, lastActivityAt: 0, login, state: { kind: "revoked", at: 1 } }), "revoked", "", 0],
+    ["a revoked session on another plan", (login) => ({ generation: 3, lastActivityAt: 0, login, state: { kind: "revoked", at: 1 }, plan: OTHER_PLAN }), "pending", "", 0],
     ["a live token from another login", () => tokenFor(OTHER_PLAN, "other-login", hour), "pending", "", 1],
     ["an expired token from another login", () => tokenFor(OTHER_PLAN, "other-login", 1), "pending", "", 0]
   ];
@@ -237,13 +245,14 @@ test("registering a plan settles the session's keeper record", async (t) => {
     const { config, login } = await setup(t);
     const keeper = seed(login);
     if (keeper) {
-      const session = { plan: keeper.state.plan ?? PLAN, intentTokenRaw: "x", updatedAt: Math.floor(Date.now() / 1000), keeper };
+      const { plan = keeper.state.plan ?? PLAN, ...record } = keeper;
+      const session = { plan, intentTokenRaw: "x", updatedAt: Math.floor(Date.now() / 1000), keeper: record };
       await writeFile(config.runtimeFile, JSON.stringify({ sessions: { s4: session } }));
     }
     assert.equal(await recordPlan(config, "s4", PLAN, { login, policyHash: "" }), kind, name);
     const session = (await sessionsOf(config)).s4;
     assert.deepEqual(
-      [session.plan, session.intentTokenRaw, session.keeper.login, session.keeper.state.kind],
+      [session.plan, session.intentTokenRaw && JSON.parse(session.intentTokenRaw).jwtToken, session.keeper.login, session.keeper.state.kind],
       [PLAN, tokenRaw, login, kind],
       name
     );
@@ -276,4 +285,65 @@ test("one live process holds the keeper lease and a dead holder's lease is taken
   assert.equal(await store.keeperLease(deadPid, 60_000), true);
   const taken = await Promise.all([store.keeperLease(process.pid, 60_000), store.keeperLease(process.ppid, 60_000)]);
   assert.equal(taken.filter(Boolean).length, 1);
+});
+
+const queuedRevokes = async (config) =>
+  (await readFile(path.join(config.dataDir, "revoke-requests.jsonl"), "utf8").catch(() => ""))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+
+test("SessionEnd queues its live token's revoke under the token's login and the keeper sends only its own", async (t) => {
+  const { config, standIn, login } = await setup(t);
+  const hour = Math.floor(Date.now() / 1000) + 3600;
+  const updatedAt = Math.floor(Date.now() / 1000);
+  const sessions = {
+    ours: { plan: PLAN, updatedAt, keeper: tokenFor(PLAN, login, hour) },
+    theirs: { plan: PLAN, updatedAt, keeper: tokenFor(PLAN, "other-login", hour) },
+    expired: { plan: PLAN, updatedAt, keeper: tokenFor(PLAN, login, updatedAt - 1) }
+  };
+  await writeFile(config.runtimeFile, JSON.stringify({ sessions }));
+  for (const id of Object.keys(sessions)) {
+    assert.equal(await handleSessionEnd({ hook_event_name: "SessionEnd", session_id: id }, config), null);
+  }
+  assert.deepEqual(await sessionsOf(config), {});
+  assert.deepEqual((await queuedRevokes(config)).map((line) => line.login), [login, "other-login"]);
+  assert.deepEqual(standIn.requests, []);
+  await keepSessions(config);
+  assert.deepEqual(
+    standIn.requests.filter((request) => request.route === "revoke").map(({ body }) => [body.token, body.planId, body.reason, body.cascade]),
+    [["jwt-old", "plan-old", "armorcodex:session-ended", false]]
+  );
+  assert.deepEqual((await queuedRevokes(config)).map((line) => line.login), ["other-login"]);
+});
+
+test("the policy server asks the keeper for a token as soon as a plan is registered", async (t) => {
+  const standIn = await startStandIn();
+  const home = await mkdtemp(path.join(os.tmpdir(), "armorcodex-register-tick-"));
+  t.after(() => standIn.close());
+  signIn(home, { backend: standIn.url, apiKey: "ak_test_registertick00000000000000" });
+  const mint = new Promise((resolve) => standIn.answer("mint", (request) => (resolve(request), minted())));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [SERVER],
+    env: {
+      HOME: home,
+      TMPDIR: os.tmpdir(),
+      ARMORCODEX_DATA_DIR: path.join(home, "data"),
+      BACKEND_ENDPOINT: standIn.url,
+      ARMORCODEX_PROXY_ENDPOINT: standIn.url,
+      ARMORCODEX_IAP_ENDPOINT: standIn.url
+    },
+    stderr: "pipe"
+  });
+  const client = new Client({ name: "register-tick-test", version: "0.0.0" });
+  await client.connect(transport);
+  t.after(() => client.close());
+  const result = await client.callTool({
+    name: "register_intent_plan",
+    arguments: { goal: "list files", steps: [{ action: "Bash" }] },
+    _meta: { sessionId: "s-tick" }
+  });
+  assert.match(result.content[0].text, /asks ArmorIQ for its token in the background/);
+  assert.equal((await mint).body.context_id, "s-tick");
 });
