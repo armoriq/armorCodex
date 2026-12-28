@@ -96,6 +96,11 @@ Core environment variables:
 | `ARMORCODEX_AUDIT_ENABLED` | true when API key exists | Send audit logs |
 | `ARMORCODEX_OBSERVABILITY_DISABLED` | `false` | Stop sending execution traces; also stops the token usage sync. Same as the `disable_observability` plugin option |
 | `ARMORCODEX_USAGE_SYNC_DISABLED` | `false` | Stop the token usage sync and keep traces. Applies only while observability is on. Same as the `disable_usage_sync` plugin option |
+| `ARMORCODEX_BACKEND_ENDPOINT` | from `ARMORIQ_ENV` | Login backend. A known ArmorIQ backend brings its own proxy and IAP; any other backend gets neither unless you set them |
+| `ARMORCODEX_PROXY_ENDPOINT` | paired with the backend | ArmorIQ proxy. `ARMORIQ_PROXY_URL` is used when this is unset |
+| `ARMORCODEX_IAP_ENDPOINT` | paired with the backend | ArmorIQ IAP (CSRG) that mints intent tokens. `ARMORIQ_CSRG_URL` is used when this is unset |
+
+The bare `PROXY_ENDPOINT` and `IAP_ENDPOINT` names are no longer read. Set either one without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL` and ArmorCodex makes no ArmorIQ calls, printing `[armorcodex] ArmorIQ calls are off until this is fixed: IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL ...` on stderr. Rename the variable to fix it.
 
 ### Workspace mode
 

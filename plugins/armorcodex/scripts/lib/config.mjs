@@ -52,6 +52,7 @@ function resolveEndpoints(env) {
   return {
     backendEndpoint: backendOverride || BACKENDS[target],
     proxyEndpoint: firstSet(env, "ARMORCODEX_PROXY_ENDPOINT"),
+    csrgEndpoint: firstSet(env, "ARMORCODEX_IAP_ENDPOINT"),
   };
 }
 
@@ -141,7 +142,7 @@ export function loadSettings(env = process.env) {
   const mode = (
     pluginOpt(env, "MODE", "ARMORCODEX_MODE") || "enforce"
   ).toLowerCase();
-  const { backendEndpoint, proxyEndpoint } = resolveEndpoints(env);
+  const { backendEndpoint, proxyEndpoint, csrgEndpoint } = resolveEndpoints(env);
 
   // Data directory: prefer plugin-injected storage, then
   // ARMORCODEX_DATA_DIR, then default ~/.codex/armorcodex.
@@ -183,6 +184,7 @@ export function loadSettings(env = process.env) {
     runtimeFile,
     backendEndpoint,
     proxyEndpoint,
+    csrgEndpoint,
 
     observabilityDisabled,
     usageSyncDisabled,

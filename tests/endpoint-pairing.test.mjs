@@ -36,16 +36,35 @@ test("a custom backend gets no proxy or IAP from any env", () => {
   }
 });
 
-test("an explicit proxy variable wins over the pairing", () => {
+test("explicit proxy and IAP variables win over the pairing, and a bare legacy name says why the edge is off", (t) => {
   const config = loadConfig({
     BACKEND_ENDPOINT: CUSTOM,
     ARMORCODEX_PROXY_ENDPOINT: "http://127.0.0.1:3931",
+    ARMORCODEX_IAP_ENDPOINT: "http://127.0.0.1:3932",
   });
-  assert.deepEqual(paired(config), [CUSTOM, "http://127.0.0.1:3931", null]);
+  assert.deepEqual(paired(config), [CUSTOM, "http://127.0.0.1:3931", "http://127.0.0.1:3932"]);
 
   const staging = loadConfig({
     BACKEND_ENDPOINT: ROWS.staging[0],
     ARMORCODEX_PROXY_ENDPOINT: "http://127.0.0.1:3933",
   });
   assert.deepEqual(paired(staging), [ROWS.staging[0], "http://127.0.0.1:3933", ROWS.staging[2]]);
+
+  for (const armoriqEnv of [undefined, "staging", "local"]) {
+    const iapOnly = loadConfig({ ARMORIQ_ENV: armoriqEnv, ARMORCODEX_IAP_ENDPOINT: "http://127.0.0.1:9999" });
+    const [backend, proxy] = ROWS[armoriqEnv ?? "production"];
+    assert.deepEqual(paired(iapOnly), [backend, proxy, "http://127.0.0.1:9999"], `ARMORIQ_ENV=${armoriqEnv}`);
+  }
+
+  const saved = process.env.IAP_ENDPOINT;
+  process.env.IAP_ENDPOINT = "http://127.0.0.1:9998";
+  t.after(() => (saved === undefined ? delete process.env.IAP_ENDPOINT : (process.env.IAP_ENDPOINT = saved)));
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const legacy = loadConfig({ BACKEND_ENDPOINT: "http://127.0.0.1:3934" });
+  assert.throws(() => paired(legacy), /IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL/);
+  assert.throws(() => paired(legacy), /IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL/);
+  assert.deepEqual(
+    stderr.mock.calls.map(({ arguments: [line] }) => line),
+    ["[armorcodex] ArmorIQ calls are off until this is fixed: IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL in @armoriq/sdk 1.0\n"]
+  );
 });

@@ -17,22 +17,31 @@ export function keyRejectedError() {
 }
 
 const edges = new Map();
+let edgeErrorShown = false;
+
+function createEdge(config, inProcessHook) {
+  try {
+    return plugin().createPluginEdge({
+      loginOrigin: config.backendEndpoint,
+      apiKey: config.apiKey || null,
+      client: CLIENT,
+      monitorAware: true,
+      inProcessHook,
+      ...(config.proxyEndpoint ? { proxyEndpoint: config.proxyEndpoint } : {}),
+      ...(config.csrgEndpoint ? { csrgEndpoint: config.csrgEndpoint } : {})
+    });
+  } catch (error) {
+    if (!edgeErrorShown) {
+      edgeErrorShown = true;
+      process.stderr.write(`[armorcodex] ArmorIQ calls are off until this is fixed: ${error?.message ?? error}\n`);
+    }
+    throw error;
+  }
+}
 
 export function edgeFor(config, { inProcessHook }) {
-  const key = JSON.stringify([config.backendEndpoint, config.proxyEndpoint, config.apiKey, inProcessHook]);
-  if (!edges.has(key)) {
-    edges.set(
-      key,
-      plugin().createPluginEdge({
-        loginOrigin: config.backendEndpoint,
-        apiKey: config.apiKey || null,
-        client: CLIENT,
-        monitorAware: true,
-        inProcessHook,
-        ...(config.proxyEndpoint ? { proxyEndpoint: config.proxyEndpoint } : {})
-      })
-    );
-  }
+  const key = JSON.stringify([config.backendEndpoint, config.proxyEndpoint, config.csrgEndpoint, config.apiKey, inProcessHook]);
+  if (!edges.has(key)) edges.set(key, createEdge(config, inProcessHook));
   return edges.get(key);
 }
 
