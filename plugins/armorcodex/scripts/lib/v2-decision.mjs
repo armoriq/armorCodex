@@ -41,8 +41,8 @@ export async function revalidateBundle(config) {
   await revalidate(config, edge, plugin().bundleStore(edge, config.dataDir), config.policyAgentId, "background");
 }
 
-async function refusedNow(config, edge, agentId, read) {
-  if (read.status !== "missing" || read.lastFailureAt === null) return false;
+async function refusedNow(config, edge, store, agentId, read) {
+  if (read.lastFailureAt === null || (read.status === "cached" && !store.writesBlocked(read))) return false;
   const refused = await readJson(refusalFile(config, edge, agentId), null);
   return refused?.failureAt === read.lastFailureAt;
 }
@@ -86,7 +86,7 @@ export async function decideV2(config, toolName, toolArgs, workspace) {
     await revalidate(config, edge, store, agentId, "hook").catch(() => {});
     read = store.read(agentId);
   }
-  if (await refusedNow(config, edge, agentId, read)) return null;
+  if (await refusedNow(config, edge, store, agentId, read)) return null;
   if (read.status === "missing" || store.writesBlocked(read)) {
     if (postureOf(config)?.kind === "unreachable") {
       return { verdict: "block", code: BACKEND_UNREACHABLE, reason: unreachableReason(toolName) };

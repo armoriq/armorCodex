@@ -178,6 +178,8 @@ test("no applicable v2 policy falls back to the local file, also between refetch
     const decision = await decideV2(cfg, "apply_patch", {});
     assert.equal(decision?.verdict, "block", `a cached floor still blocks after a ${status}`);
     assert.equal(decision.policyName, "codex-floor");
+    await ageBundle(cfg.dataDir, 61_000);
+    assert.equal(await decideV2(cfg, "apply_patch", {}), null, `a ${status} over a minute old falls back like a missing bundle`);
   }
 });
 
