@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import cp, { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import fs, {
   chmodSync,
   existsSync,
@@ -14,7 +15,7 @@ import fs, {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire, syncBuiltinESMExports } from "node:module";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -27,10 +28,6 @@ import {
   launchReach,
   pingEnabled,
 } from "../plugins/armorcodex/scripts/lib/reach.mjs";
-
-const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk-next/plugin/testing",
-);
 import * as reach from "../plugins/armorcodex/scripts/lib/reach.mjs";
 import { runWorker } from "../plugins/armorcodex/scripts/reach-ping.mjs";
 
@@ -805,14 +802,27 @@ test("the hook router shows the notice before the first ping and otherwise prese
   assert.deepEqual(outputs["0"], outputs["1"]);
 });
 
-test("the worker entry point sends the anonymous ping on the SDK installPing route", async (t) => {
+test("the worker entry point sends the anonymous ping on the contract route and deletes counts on a 2xx", async (t) => {
   const home = tempHome(t);
   mkdirSync(countsDir(home), { recursive: true });
   const file = countsFile(home, "2026-11-13");
   writeFileSync(file, contract.localCountsLine[0]);
-  const standIn = await startStandIn();
-  t.after(() => standIn.close());
-  const localOrigin = standIn.url;
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    requests.push({
+      method: req.method,
+      url: req.url,
+      headers: req.headers,
+      body: JSON.parse(Buffer.concat(chunks).toString()),
+    });
+    res.writeHead(contract.endpoint.successStatus).end();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const localOrigin = `http://127.0.0.1:${server.address().port}`;
   const preload = path.join(home, "local-fetch.mjs");
   writeFileSync(
     preload,
@@ -847,9 +857,11 @@ globalThis.fetch = (url, init) => {
   );
   const [code] = await once(child, "close");
   assert.equal(code, 0, stderr);
-  assert.equal(standIn.requests.length, 1);
-  const [request] = standIn.requests;
-  assert.equal(request.route, "installPing");
+  assert.equal(requests.length, 1);
+  const [request] = requests;
+  assert.equal(request.method, contract.endpoint.method);
+  assert.equal(request.url, contract.endpoint.path);
+  assert.equal(request.headers["content-type"], contract.endpoint.contentType);
   assert.equal(request.headers.authorization, undefined);
   assert.equal(request.headers["x-api-key"], undefined);
   schema.parse(request.body);
@@ -857,7 +869,7 @@ globalThis.fetch = (url, init) => {
   assert.deepEqual(request.body.localCounts, [
     { day: "2026-11-13", plans: 1, blocked: 0, held: 0 },
   ]);
-  assert.equal(readFileSync(file, "utf8"), contract.localCountsLine[0]);
+  assert.equal(existsSync(file), false);
   assert.equal(existsSync(`${file}.sending`), false);
 });
 
