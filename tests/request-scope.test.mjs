@@ -80,6 +80,11 @@ test("a whole session reaches only the stand-in, and only through the SDK transp
   }));
   const revoked = arrival(standIn, "revoke");
   const audited = arrival(standIn, "audit");
+  standIn.answer("telemetryLease", () => ({
+    status: 200,
+    body: { captureMode: "metadata", revision: 1, expiresAt: new Date(Date.now() + 3_600_000).toISOString() }
+  }));
+  const traced = arrival(standIn, "traces");
 
   await hook(env, { hook_event_name: "SessionStart", source: "startup" });
   await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "list the files and add a note" });
@@ -109,6 +114,7 @@ test("a whole session reaches only the stand-in, and only through the SDK transp
   await client.close();
   await within(serverExit, "the policy server to exit");
   await within(audited, "the audit drain");
+  await within(traced, "the turn's spans through the SDK transport");
 
   assert.deepEqual(
     standIn.requests.filter((request) => !request.route || !request.headers["x-armoriq-transport"]).map((r) => `${r.method} ${r.path}`),
@@ -118,5 +124,5 @@ test("a whole session reaches only the stand-in, and only through the SDK transp
   const connects = fs.readFileSync(connectLog, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(connects.filter((c) => !c.path && !(LOOPBACK.has(c.host) && String(c.port) === port)), []);
   assert.ok(new Set(connects.filter((c) => !c.path).map((c) => c.pid)).size >= 2);
-  assert.deepEqual([...new Set(standIn.requests.map((request) => request.route))].sort(), ["audit", "mint", "policyBundle", "profilesActive", "revoke", "telemetryLease"]);
+  assert.deepEqual([...new Set(standIn.requests.map((request) => request.route))].sort(), ["audit", "mint", "policyBundle", "profilesActive", "revoke", "telemetryLease", "traces"]);
 });
