@@ -1,6 +1,6 @@
 import { readdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { ensurePrivateDir, readJson, writeJson } from "./fs-store.mjs";
+import { ensurePrivateDir, readJson, withFileLock, writeJson } from "./fs-store.mjs";
 import {
   acknowledge,
   allocateRevision,
@@ -13,7 +13,6 @@ import {
   refuse,
   setGeneration,
   storedGeneration,
-  withFileLock,
 } from "./live-usage.mjs";
 
 const QUEUED = /^\d{16}-[0-9a-f-]{36}\.json$/;

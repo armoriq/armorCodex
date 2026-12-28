@@ -1,17 +1,37 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { appendNdjsonLine, writeJson, writePrivateFile } from "../plugins/armorcodex/scripts/lib/fs-store.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { appendNdjsonLine, tryFileLock, writeJson, writePrivateFile } from "../plugins/armorcodex/scripts/lib/fs-store.mjs";
 import { createAuditWal } from "../plugins/armorcodex/scripts/lib/audit-wal.mjs";
 import { handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 
 process.umask(0o022);
 
 const HOOK_ROUTER = path.join(path.dirname(fileURLToPath(import.meta.url)), "../plugins/armorcodex/scripts/hook-router.mjs");
+const FS_STORE = pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), "../plugins/armorcodex/scripts/lib/fs-store.mjs")).href;
+
+const LOCKED_INCREMENTS = `
+const [fsStore, lock, counter, rounds] = process.argv.slice(1);
+const { withFileLock } = await import(fsStore);
+const { readFile, writeFile } = await import("node:fs/promises");
+for (let i = 0; i < Number(rounds); i++) {
+  await withFileLock(lock, async () => {
+    await writeFile(counter, String(Number(await readFile(counter, "utf8")) + 1));
+  }, 600_000);
+}
+`;
+
+const exited = (child) => new Promise((resolve) => child.once("exit", (code) => resolve(code)));
+
+async function deadPid() {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await exited(child);
+  return child.pid;
+}
 
 async function modeOf(file) {
   return (await stat(file)).mode & 0o777;
@@ -141,4 +161,47 @@ test("tightening keeps owner-only bits and concurrent writes never share a temp 
   await Promise.all(Array.from({ length: 20 }, (_, i) => writePrivateFile(target, String(i))));
   assert.match(await readFile(target, "utf8"), /^\d+$/);
   assert.deepEqual((await readdir(dataDir)).filter((f) => f.includes(".tmp.")), []);
+});
+
+// regression: #371
+test("processes incrementing a counter under withFileLock lose no increment", async () => {
+  const dir = await openDataDir();
+  const counter = path.join(dir, "counter");
+  await writeFile(counter, "0");
+  const children = Array.from({ length: 8 }, () =>
+    spawn(process.execPath, ["--input-type=module", "-e", LOCKED_INCREMENTS, FS_STORE, path.join(dir, "counter.lock"), counter, "50"], {
+      stdio: "ignore"
+    })
+  );
+  assert.deepEqual(await Promise.all(children.map(exited)), Array(8).fill(0));
+  assert.equal(await readFile(counter, "utf8"), "400");
+});
+
+for (const { name, owner, ageSeconds, taken } of [
+  { name: "a lock held by a live process is not taken", owner: () => String(process.ppid), ageSeconds: 0, taken: false },
+  { name: "a lock held by a dead process is taken", owner: async () => String(await deadPid()), ageSeconds: 0, taken: true },
+  { name: "an empty lock written just now is not taken", owner: () => "", ageSeconds: 0, taken: false },
+  { name: "an empty lock older than a second is taken", owner: () => "", ageSeconds: 60, taken: true }
+]) {
+  test(name, async () => {
+    const lock = path.join(await openDataDir(), "state.lock");
+    await writeFile(lock, await owner());
+    const past = new Date(Date.now() - ageSeconds * 1000);
+    await utimes(lock, past, past);
+    const release = await tryFileLock(lock);
+    assert.equal(Boolean(release), taken);
+    if (taken) assert.equal(await readFile(lock, "utf8"), String(process.pid));
+  });
+}
+
+test("releasing a lock removes it only while it still holds our pid", async () => {
+  const lock = path.join(await openDataDir(), "state.lock");
+  const release = await tryFileLock(lock);
+  await release();
+  assert.deepEqual(await readdir(path.dirname(lock)), []);
+
+  const releaseTaken = await tryFileLock(lock);
+  await writeFile(lock, String(process.ppid));
+  await releaseTaken();
+  assert.equal(await readFile(lock, "utf8"), String(process.ppid));
 });
