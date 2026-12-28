@@ -4,6 +4,7 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { plugin } from "./lib/edge.mjs";
 import { collectCounts, environmentFor, pingEnabled, settleCounts } from "./lib/reach.mjs";
 
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}(-[0-9A-Za-z.-]{1,32})?$/;
@@ -111,8 +112,9 @@ export async function runWorker({
         execVersion: exec,
       });
       if (!active || !enabled()) return;
-      const response = await fetch(`${input.origin}/install-pings`, {
-        method: "POST",
+      const route = plugin().ROUTES.installPing;
+      const response = await fetch(`${input.origin}${route.path}`, {
+        method: route.method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ ...input.body, hostVersion: version, localCounts: collected.localCounts }),
         redirect: "error",
