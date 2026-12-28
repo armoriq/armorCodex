@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, mkdirSync, openSync, statSync, writeSync } from "node:fs";
-import { appendFile, chmod, link, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, link, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -53,17 +53,6 @@ export function writePrivateFileSync(filePath, text) {
   } finally {
     closeSync(fd);
   }
-}
-
-const tightenedDirs = new Set();
-
-export async function tightenDirFilesOnce(dir) {
-  if (tightenedDirs.has(dir)) return;
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const file = path.join(dir, entry.name);
-    if (entry.isFile() && isOwnedAndShared(await stat(file))) await chmod(file, PRIVATE_FILE_MODE);
-  }
-  tightenedDirs.add(dir);
 }
 
 // Atomic write: write to a sibling tmp file then rename into place. Prevents

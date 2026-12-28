@@ -13,7 +13,7 @@ import {
   POLICY_UNREADABLE_NOTICE
 } from "./policy.mjs";
 import { handleArmorPolicyCommand, isArmorPolicyCommand } from "./armor-policy-commands.mjs";
-import { fitAuditRow } from "./audit-wal.mjs";
+import { fitAuditRow } from "./audit-row.mjs";
 import { appendAudit, queuedAuditRows } from "./edge.mjs";
 import {
   BACKEND_UNREACHABLE,
