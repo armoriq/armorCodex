@@ -1,7 +1,4 @@
-// Lazily install npm dependencies on first run, then dispatch to the
-// real hook-router or MCP server. This makes the plugin work after
-// `codex plugin install` or repo-local hook setup even when the plugin
-// directory has no node_modules.
+import { createHash } from "node:crypto";
 import { existsSync, writeFileSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -13,22 +10,25 @@ const pluginRoot = path.dirname(__dirname);
 const installedMarker = path.join(pluginRoot, "node_modules", ".armorcodex-installed");
 const packageFiles = [
   path.join(pluginRoot, "node_modules", "@armoriq", "sdk", "package.json"),
+  path.join(pluginRoot, "node_modules", "@armoriq", "sdk-next", "package.json"),
   path.join(pluginRoot, "node_modules", "zod", "package.json"),
   path.join(pluginRoot, "node_modules", "@modelcontextprotocol", "sdk", "package.json"),
 ];
 
-// The marker is only trusted when all expected packages are also present.
-// Partial installs (e.g. zod present, sdk missing) would previously pass
-// the per-file check and the dispatch would crash on a missing import.
+function expectedMarker() {
+  const pkg = JSON.parse(readFileSync(path.join(pluginRoot, "package.json"), "utf8"));
+  const lockFile = path.join(pluginRoot, "package-lock.json");
+  const lock = existsSync(lockFile)
+    ? createHash("sha256").update(readFileSync(lockFile)).digest("hex").slice(0, 16)
+    : "no-lock";
+  return `${pkg.version}+${lock}`;
+}
+
 function installedOk() {
   if (!existsSync(installedMarker)) return false;
   if (!packageFiles.every(existsSync)) return false;
   try {
-    const markerVersion = readFileSync(installedMarker, "utf8").trim();
-    const pkg = JSON.parse(
-      readFileSync(path.join(pluginRoot, "package.json"), "utf8")
-    );
-    return markerVersion === pkg.version;
+    return readFileSync(installedMarker, "utf8").trim() === expectedMarker();
   } catch {
     return false;
   }
@@ -36,22 +36,18 @@ function installedOk() {
 
 if (!installedOk()) {
   process.stderr.write("[armorcodex] installing dependencies (one-time)...\n");
-  const result = spawnSync("npm", ["install", "--omit=dev", "--silent", "--no-audit", "--no-fund"], {
+  const result = spawnSync("npm", ["install", "--omit=dev", "--ignore-scripts", "--silent", "--no-audit", "--no-fund"], {
     cwd: pluginRoot,
-    stdio: ["ignore", "ignore", "inherit"]
+    stdio: ["ignore", "ignore", "inherit"],
+    shell: process.platform === "win32"
   });
   if (result.status !== 0) {
     process.stderr.write("[armorcodex] npm install failed (exit " + result.status + ")\n");
     process.exit(1);
   }
   try {
-    const pkg = JSON.parse(
-      readFileSync(path.join(pluginRoot, "package.json"), "utf8")
-    );
-    writeFileSync(installedMarker, pkg.version || "ok", "utf8");
-  } catch {
-    // best-effort — if we can't write the marker the next run will reinstall
-  }
+    writeFileSync(installedMarker, expectedMarker(), "utf8");
+  } catch {}
 }
 
 routeConsoleToStderr();

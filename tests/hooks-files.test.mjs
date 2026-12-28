@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,7 +30,8 @@ function pluginCopy(t) {
     symlinkSync(path.join(PLUGIN, "node_modules", entry), path.join(plugin, "node_modules", entry));
   }
   const { version } = JSON.parse(readFileSync(path.join(plugin, "package.json"), "utf8"));
-  writeFileSync(path.join(plugin, "node_modules", ".armorcodex-installed"), version);
+  const lock = createHash("sha256").update(readFileSync(path.join(plugin, "package-lock.json"))).digest("hex").slice(0, 16);
+  writeFileSync(path.join(plugin, "node_modules", ".armorcodex-installed"), `${version}+${lock}`);
   return { root, plugin };
 }
 
