@@ -47,7 +47,7 @@ test("PreToolUse stdout is only the decision JSON while the SDK logs", (t) => {
       ARMORIQ_API_KEY: "ak_test_stdout",
       ARMORCODEX_MODE: "enforce",
       ARMORCODEX_BACKEND_ENDPOINT: unreachable,
-      ARMORCODEX_IAP_ENDPOINT: unreachable,
+      ARMORIQ_CSRG_URL: unreachable,
       ARMORCODEX_PROXY_ENDPOINT: unreachable,
       ARMORCODEX_MAX_RETRIES: "0",
       ARMORCODEX_OBSERVABILITY_DISABLED: "1",

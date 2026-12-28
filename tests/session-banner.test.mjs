@@ -9,7 +9,7 @@ import { handlePreToolUse, handleSessionStart } from "../plugins/armorcodex/scri
 import { localOnly } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
 
 const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk-next/plugin/testing"
+  "@armoriq/sdk/plugin/testing"
 );
 
 process.env.ARMORCODEX_NO_AUTO_UPDATE = "1";
@@ -76,7 +76,7 @@ test("a backend that is down at session start is named, with what it blocks", as
   t.after(() => standIn.close());
   standIn.answer("policyBundle", () => ({ status: 503 }));
   standIn.answer("profilesActive", () => ({ status: 503 }));
-  const down = { backendEndpoint: standIn.url, proxyEndpoint: standIn.url, iapEndpoint: standIn.url, policyAgentId: "armorcodex" };
+  const down = { backendEndpoint: standIn.url, proxyEndpoint: standIn.url, policyAgentId: "armorcodex" };
   const enforcing = await configFor(t, down);
   await handlePreToolUse({ session_id: "s-banner", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "tu0" }, enforcing);
   assert.equal(

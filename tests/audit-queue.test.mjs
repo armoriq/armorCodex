@@ -15,7 +15,7 @@ import { signIn } from "./helpers/login.mjs";
 const PLUGIN = new URL("../plugins/armorcodex/", import.meta.url);
 const HOOK_ROUTER = fileURLToPath(new URL("scripts/hook-router.mjs", PLUGIN));
 const SERVER = fileURLToPath(new URL("scripts/policy-mcp.mjs", PLUGIN));
-const { startStandIn } = createRequire(new URL("package.json", PLUGIN))("@armoriq/sdk-next/plugin/testing");
+const { startStandIn } = createRequire(new URL("package.json", PLUGIN))("@armoriq/sdk/plugin/testing");
 const { version } = JSON.parse(fs.readFileSync(new URL("package.json", PLUGIN), "utf8"));
 const KEY = "ak_test_auditqueue000000000000000000";
 const SAFETY_MS = 15_000;
@@ -34,7 +34,6 @@ async function setup(t) {
     apiKey: KEY,
     backendEndpoint: standIn.url,
     proxyEndpoint: standIn.url,
-    iapEndpoint: standIn.url
   };
   const env = {
     PATH: process.env.PATH,
@@ -43,7 +42,7 @@ async function setup(t) {
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: standIn.url,
     ARMORCODEX_PROXY_ENDPOINT: standIn.url,
-    ARMORCODEX_IAP_ENDPOINT: standIn.url
+    ARMORIQ_CSRG_URL: standIn.url
   };
   return { standIn, dataDir, config, env };
 }

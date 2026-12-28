@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
+import { edgeFor } from "../plugins/armorcodex/scripts/lib/edge.mjs";
 
 const ROWS = {
   production: ["https://api.armoriq.ai", "https://proxy.armoriq.ai", "https://iap.armoriq.ai"],
@@ -9,7 +10,10 @@ const ROWS = {
 };
 const CUSTOM = "http://127.0.0.1:3930";
 
-const paired = (config) => [config.backendEndpoint, config.proxyEndpoint, config.iapEndpoint];
+const paired = (config) => {
+  const { endpoints } = edgeFor({ ...config, apiKey: "ak_test_endpointpairing000000000" }, { inProcessHook: true });
+  return [endpoints.login, endpoints.proxy, endpoints.csrg];
+};
 
 test("a backend override from a known env pairs that env's proxy and IAP under every ARMORIQ_ENV (R4-3)", () => {
   for (const [row, [backend, proxy, iap]] of Object.entries(ROWS)) {
@@ -25,20 +29,19 @@ test("a backend override from a known env pairs that env's proxy and IAP under e
 test("a custom backend gets no proxy or IAP from any env", () => {
   for (const armoriqEnv of [undefined, "production", "staging", "local"]) {
     const config = loadConfig({ ARMORIQ_ENV: armoriqEnv, BACKEND_ENDPOINT: CUSTOM });
-    assert.deepEqual(paired(config), [CUSTOM, "", ""], `ARMORIQ_ENV=${armoriqEnv}`);
+    assert.deepEqual(paired(config), [CUSTOM, null, null], `ARMORIQ_ENV=${armoriqEnv}`);
   }
   for (const spelling of ["HTTPS://API.ARMORIQ.AI", "https://api.armoriq.ai:443", "http://localhost:3000"]) {
-    assert.deepEqual(paired(loadConfig({ BACKEND_ENDPOINT: spelling })), [spelling, "", ""], spelling);
+    assert.deepEqual(paired(loadConfig({ BACKEND_ENDPOINT: spelling })), [spelling, null, null], spelling);
   }
 });
 
-test("explicit proxy and IAP variables win over the pairing", () => {
+test("an explicit proxy variable wins over the pairing", () => {
   const config = loadConfig({
     BACKEND_ENDPOINT: CUSTOM,
-    PROXY_ENDPOINT: "http://127.0.0.1:3931",
-    ARMORCODEX_IAP_ENDPOINT: "http://127.0.0.1:3932",
+    ARMORCODEX_PROXY_ENDPOINT: "http://127.0.0.1:3931",
   });
-  assert.deepEqual(paired(config), [CUSTOM, "http://127.0.0.1:3931", "http://127.0.0.1:3932"]);
+  assert.deepEqual(paired(config), [CUSTOM, "http://127.0.0.1:3931", null]);
 
   const staging = loadConfig({
     BACKEND_ENDPOINT: ROWS.staging[0],

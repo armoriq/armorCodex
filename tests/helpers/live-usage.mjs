@@ -14,7 +14,7 @@ export const KEY = "ak_test_codex_live_0001";
 export const USER = `user-of-${KEY}`;
 export const GENERATION = randomUUID();
 export const isoAgo = (ms) => new Date(Date.now() - ms).toISOString();
-const { startStandIn } = createRequire(path.join(SCRIPTS, "..", "package.json"))("@armoriq/sdk-next/plugin/testing");
+const { startStandIn } = createRequire(path.join(SCRIPTS, "..", "package.json"))("@armoriq/sdk/plugin/testing");
 
 export async function backend() {
   const proxy = await startStandIn();
@@ -94,7 +94,7 @@ export const env = (h, url, extra = {}) => ({
   ARMORIQ_ENV: "local",
   ARMORCODEX_USE_PRODUCTION: "false",
   ARMORCODEX_BACKEND_ENDPOINT: url,
-  ARMORCODEX_IAP_ENDPOINT: url,
+  ARMORIQ_CSRG_URL: url,
   ARMORCODEX_PROXY_ENDPOINT: url,
   ARMORCODEX_NO_AUTO_UPDATE: "1",
   ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),

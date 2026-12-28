@@ -12,8 +12,8 @@ import { queuedRows } from "./helpers/audit-queue.mjs";
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_orgmonitor000000000000000000";
 const sdkRequire = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
-const { startStandIn } = sdkRequire("@armoriq/sdk-next/plugin/testing");
-const { createPluginEdge } = sdkRequire("@armoriq/sdk-next/plugin");
+const { startStandIn } = sdkRequire("@armoriq/sdk/plugin/testing");
+const { createPluginEdge } = sdkRequire("@armoriq/sdk/plugin");
 const loginTag = (url, apiKey = KEY) =>
   createPluginEdge({ loginOrigin: url, apiKey, client: { product: "armorcodex", version: "1.0.0" }, monitorAware: true, inProcessHook: true })
     .loginTag;
@@ -50,7 +50,7 @@ async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = 
     TMPDIR: os.tmpdir(),
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: proxy.url,
-    ARMORCODEX_IAP_ENDPOINT: proxy.url,
+    ARMORIQ_CSRG_URL: proxy.url,
     ARMORCODEX_PROXY_ENDPOINT: proxy.url,
     ARMORCODEX_NO_AUTO_UPDATE: "1",
     ...extraEnv

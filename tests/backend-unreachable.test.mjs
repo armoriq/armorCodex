@@ -15,7 +15,7 @@ import { queuedRows } from "./helpers/audit-queue.mjs";
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_unreachable00000000000000000";
 const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk-next/plugin/testing"
+  "@armoriq/sdk/plugin/testing"
 );
 const BUNDLE_ANSWERS = {
   hang: { hang: true },
@@ -58,7 +58,7 @@ async function setup(t, behavior) {
     TMPDIR: os.tmpdir(),
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: backend.url,
-    ARMORCODEX_IAP_ENDPOINT: backend.url,
+    ARMORIQ_CSRG_URL: backend.url,
     ARMORCODEX_PROXY_ENDPOINT: proxy.url,
     ARMORIQ_ORG_MODE: "enforce"
   };
@@ -67,7 +67,6 @@ async function setup(t, behavior) {
     dataDir,
     apiKey,
     backendEndpoint: backend.url,
-    iapEndpoint: backend.url,
     proxyEndpoint: proxy.url,
     policyAgentId: "armorcodex"
   });

@@ -14,11 +14,11 @@ import { signIn } from "./helpers/login.mjs";
 const HOOK_ROUTER = path.join(path.dirname(fileURLToPath(import.meta.url)), "../plugins/armorcodex/scripts/hook-router.mjs");
 
 const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk-next/plugin/testing"
+  "@armoriq/sdk/plugin/testing"
 );
 
 const REPORT_SDK_ROOT = `data:text/javascript,${encodeURIComponent(
-  'import Module from "node:module";process.on("exit",()=>{for(const k of Object.keys(Module._cache))if(/@armoriq\\/sdk(-next)?\\/dist\\/index\\.js$|\\/node_modules\\/(axios|@opentelemetry)\\//.test(k))process.stderr.write("loaded "+k+"\\n")});'
+  'import Module from "node:module";process.on("exit",()=>{for(const k of Object.keys(Module._cache))if(/@armoriq\\/sdk\\/dist\\/index\\.js$|\\/node_modules\\/(axios|@opentelemetry)\\//.test(k))process.stderr.write("loaded "+k+"\\n")});'
 )}`;
 
 const PAYLOADS = [
@@ -49,7 +49,7 @@ async function runCold(payload, { signedIn, modeKnown = false, before }) {
     const standIn = modeKnown ? await startStandIn() : null;
     const backend = standIn?.url ?? BACKEND;
     signIn(dataDir, { backend, apiKey: "ak_test_coldstart0000000000000000000" });
-    Object.assign(env, { BACKEND_ENDPOINT: backend, ARMORCODEX_IAP_ENDPOINT: backend, ARMORCODEX_PROXY_ENDPOINT: backend });
+    Object.assign(env, { BACKEND_ENDPOINT: backend, ARMORCODEX_PROXY_ENDPOINT: backend });
     if (standIn) {
       standIn.answer("profilesActive", () => ({ status: 200, body: { version: 1, policy: null, enforcementMode: "enforce" } }));
       try {

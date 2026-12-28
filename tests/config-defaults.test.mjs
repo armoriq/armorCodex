@@ -1,47 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
-
-const { ARMORIQ_ENV: BUILD_ENV } = createRequire(
-  new URL("../plugins/armorcodex/package.json", import.meta.url),
-)("@armoriq/sdk/dist/_build_env.js");
+import { edgeFor } from "../plugins/armorcodex/scripts/lib/edge.mjs";
 
 const PRODUCTION = {
-  backendEndpoint: "https://api.armoriq.ai",
-  iapEndpoint: "https://iap.armoriq.ai",
-  proxyEndpoint: "https://proxy.armoriq.ai",
+  login: "https://api.armoriq.ai",
+  csrg: "https://iap.armoriq.ai",
+  proxy: "https://proxy.armoriq.ai",
 };
 
 const STAGING = {
-  backendEndpoint: "https://staging-api.armoriq.ai",
-  iapEndpoint: "https://iap-staging.armoriq.ai",
-  proxyEndpoint: "https://cloud-run-proxy.armoriq.io",
+  login: "https://staging-api.armoriq.ai",
+  csrg: "https://iap-staging.armoriq.ai",
+  proxy: "https://cloud-run-proxy.armoriq.io",
 };
 
 const LOCAL = {
-  backendEndpoint: "http://127.0.0.1:3000",
-  iapEndpoint: "http://127.0.0.1:8080",
-  proxyEndpoint: "http://127.0.0.1:3001",
+  login: "http://127.0.0.1:3000",
+  csrg: "http://127.0.0.1:8080",
+  proxy: "http://127.0.0.1:3001",
 };
 
-const BY_ENV = { production: PRODUCTION, staging: STAGING, local: LOCAL };
-
 function endpoints(config) {
-  return {
-    backendEndpoint: config.backendEndpoint,
-    iapEndpoint: config.iapEndpoint,
-    proxyEndpoint: config.proxyEndpoint,
-  };
+  const edge = edgeFor({ ...config, apiKey: "ak_test_configdefaults0000000000" }, { inProcessHook: true });
+  return { ...edge.endpoints };
 }
 
 test("production defaults match the SDK production endpoint table", () => {
   assert.deepEqual(endpoints(loadConfig({ ARMORIQ_ENV: "production" })), PRODUCTION);
 });
 
-test("no ARMORIQ_ENV means the environment the SDK was built for", () => {
+test("no ARMORIQ_ENV means production", () => {
   const config = loadConfig({});
-  assert.deepEqual(endpoints(config), BY_ENV[BUILD_ENV]);
+  assert.deepEqual(endpoints(config), PRODUCTION);
 });
 
 test("the use_production option selects the same production defaults", () => {
@@ -62,7 +53,7 @@ test("ARMORIQ_ENV=local selects the SDK local endpoints, IAP on 8080 (#102)", ()
 });
 
 test("ARMORIQ_ENV takes armorClaude's names and refuses anything else", () => {
-  assert.deepEqual(endpoints(loadConfig({ ARMORIQ_ENV: " " })), BY_ENV[BUILD_ENV]);
+  assert.deepEqual(endpoints(loadConfig({ ARMORIQ_ENV: " " })), PRODUCTION);
   assert.deepEqual(endpoints(loadConfig({ ARMORIQ_ENV: "prod" })), PRODUCTION);
   assert.deepEqual(endpoints(loadConfig({ ARMORIQ_ENV: "Stage" })), endpoints(loadConfig({ ARMORIQ_ENV: "staging" })));
   for (const value of ["dev", "development", "test"]) {
@@ -80,7 +71,7 @@ test("use_production=true wins over staging, and use_production=false only turns
   );
   assert.deepEqual(
     endpoints(loadConfig({ ARMORCODEX_USE_PRODUCTION: "false" })),
-    BUILD_ENV === "production" ? LOCAL : BY_ENV[BUILD_ENV]
+    LOCAL
   );
   assert.deepEqual(
     endpoints(loadConfig({ ARMORIQ_ENV: "staging", ARMORCODEX_USE_PRODUCTION: "false" })),
@@ -92,13 +83,12 @@ test("per-endpoint overrides still win over the staging table", () => {
   const config = loadConfig({
     ARMORIQ_ENV: "staging",
     BACKEND_ENDPOINT: "http://127.0.0.1:3930",
-    ARMORCODEX_IAP_ENDPOINT: "http://127.0.0.1:3931",
-    PROXY_ENDPOINT: "http://127.0.0.1:3932",
+    ARMORCODEX_PROXY_ENDPOINT: "http://127.0.0.1:3932",
   });
   assert.deepEqual(endpoints(config), {
-    backendEndpoint: "http://127.0.0.1:3930",
-    iapEndpoint: "http://127.0.0.1:3931",
-    proxyEndpoint: "http://127.0.0.1:3932",
+    login: "http://127.0.0.1:3930",
+    csrg: null,
+    proxy: "http://127.0.0.1:3932",
   });
 });
 

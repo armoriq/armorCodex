@@ -1,17 +1,18 @@
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseBoolean, parseInteger, parseList } from "./common.mjs";
+import { plugin } from "./edge.mjs";
 import { orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
-import { sdkModule } from "./sdk.mjs";
 
-const { ARMORIQ_ENV: BUILD_ENV, ENDPOINTS } = createRequire(import.meta.url)(
-  "@armoriq/sdk/dist/_build_env.js",
-);
+const BACKENDS = {
+  production: "https://api.armoriq.ai",
+  staging: "https://staging-api.armoriq.ai",
+  local: "http://127.0.0.1:3000",
+};
 
 const ENV_NAMES = {
-  "": BUILD_ENV,
+  "": "production",
   production: "production",
   prod: "production",
   staging: "staging",
@@ -38,10 +39,6 @@ function targetEnv(env) {
   return armoriqEnv === "production" ? "local" : armoriqEnv;
 }
 
-function pairedRow(backend) {
-  return Object.values(ENDPOINTS).find((row) => row.backend === backend);
-}
-
 const firstSet = (env, ...names) =>
   names.map((name) => env[name]?.trim()).find(Boolean) || "";
 
@@ -52,20 +49,9 @@ function resolveEndpoints(env) {
     "ARMORCODEX_BACKEND_ENDPOINT",
     "BACKEND_ENDPOINT",
   ).replace(/\/+$/, "");
-  const paired = backendOverride
-    ? pairedRow(backendOverride)
-    : ENDPOINTS[target];
-  const iapEndpoint =
-    firstSet(env, "ARMORCODEX_IAP_ENDPOINT", "IAP_ENDPOINT") ||
-    paired?.iap ||
-    "";
   return {
-    backendEndpoint: backendOverride || ENDPOINTS[target].backend,
-    iapEndpoint,
-    proxyEndpoint:
-      firstSet(env, "ARMORCODEX_PROXY_ENDPOINT", "PROXY_ENDPOINT") ||
-      paired?.proxy ||
-      "",
+    backendEndpoint: backendOverride || BACKENDS[target],
+    proxyEndpoint: firstSet(env, "ARMORCODEX_PROXY_ENDPOINT"),
   };
 }
 
@@ -86,7 +72,7 @@ const PRODUCT = "armorcodex";
 
 function savedLogin(backend) {
   try {
-    return sdkModule("credentials").loadLoginContext({ backend, product: PRODUCT }) ?? flatLogin(backend);
+    return plugin().loadLoginContext({ backend, product: PRODUCT }) ?? flatLogin(backend);
   } catch (error) {
     if (typeof error?.code === "string") return null;
     throw error;
@@ -96,12 +82,12 @@ function savedLogin(backend) {
 // Logins saved by the 0.6 CLI are a flat {apiKey, orgId} file that the SDK's
 // versioned reader ignores. Production users still have them, so they keep working.
 function flatLogin(backend) {
-  if (backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend) return null;
+  if (backend.replace(/\/+$/, "") !== BACKENDS.production) return null;
   try {
     const doc = JSON.parse(readFileSync(path.join(homedir(), ".armoriq", "credentials.json"), "utf8"));
     if (doc?.version === 2 || typeof doc?.apiKey !== "string" || !doc.apiKey) return null;
     if (doc.product && doc.product !== PRODUCT) return null;
-    if (doc.backend !== undefined && (typeof doc.backend !== "string" || doc.backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend)) return null;
+    if (doc.backend !== undefined && (typeof doc.backend !== "string" || doc.backend.replace(/\/+$/, "") !== BACKENDS.production)) return null;
     return { profile: { apiKey: doc.apiKey, orgId: typeof doc.orgId === "string" ? doc.orgId : "" } };
   } catch {
     return null;
@@ -155,8 +141,7 @@ export function loadSettings(env = process.env) {
   const mode = (
     pluginOpt(env, "MODE", "ARMORCODEX_MODE") || "enforce"
   ).toLowerCase();
-  const { backendEndpoint, iapEndpoint, proxyEndpoint } =
-    resolveEndpoints(env);
+  const { backendEndpoint, proxyEndpoint } = resolveEndpoints(env);
 
   // Data directory: prefer plugin-injected storage, then
   // ARMORCODEX_DATA_DIR, then default ~/.codex/armorcodex.
@@ -197,7 +182,6 @@ export function loadSettings(env = process.env) {
     policyFile,
     runtimeFile,
     backendEndpoint,
-    iapEndpoint,
     proxyEndpoint,
 
     observabilityDisabled,

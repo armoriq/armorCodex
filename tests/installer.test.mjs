@@ -30,13 +30,12 @@ function stubTools(binDir, codexVersion = "codex-cli 0.162.0") {
 function saveCodexLogin(home, product = "armorcodex", backend = null) {
   const requireSdk = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
   const { saveLoginProfile } = requireSdk("@armoriq/sdk");
-  const build = requireSdk("@armoriq/sdk/dist/_build_env.js");
   const real = os.homedir;
   os.homedir = () => home;
   syncBuiltinESMExports();
   try {
     saveLoginProfile({
-      backend: backend ?? build.ENDPOINTS[build.ARMORIQ_ENV].backend,
+      backend: backend ?? "https://api.armoriq.ai",
       product,
       apiKey: "ak_test_update",
       email: "a@example.test",
@@ -381,8 +380,7 @@ test("the installer logs in to the backend the plugin resolves, production unles
 test("only an armorcodex login the plugin loads skips the installer's login", (t) => {
   const requireSdk = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
   const { saveLoginProfile } = requireSdk("@armoriq/sdk");
-  const build = requireSdk("@armoriq/sdk/dist/_build_env.js");
-  const backend = build.ENDPOINTS[build.ARMORIQ_ENV].backend;
+  const backend = "https://api.armoriq.ai";
   const homes = {};
   for (const name of ["claudeOnly", "v1", "codex"]) {
     homes[name] = mkdtempSync(join(tmpdir(), `armorcodex-connect-${name}-`));

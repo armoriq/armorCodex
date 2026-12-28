@@ -19,7 +19,7 @@ import {
 import { signIn } from "./helpers/login.mjs";
 
 const requirePlugin = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
-const { startStandIn } = requirePlugin("@armoriq/sdk-next/plugin/testing");
+const { startStandIn } = requirePlugin("@armoriq/sdk/plugin/testing");
 const { Client } = requirePlugin("@modelcontextprotocol/sdk/client/index.js");
 const { StdioClientTransport } = requirePlugin("@modelcontextprotocol/sdk/client/stdio.js");
 const SERVER = fileURLToPath(new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url));
@@ -39,6 +39,9 @@ async function setup(t) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "armorcodex-hook-plan-"));
   const standIn = await startStandIn();
   t.after(() => standIn.close());
+  const csrg = process.env.ARMORIQ_CSRG_URL;
+  process.env.ARMORIQ_CSRG_URL = standIn.url;
+  t.after(() => (csrg === undefined ? delete process.env.ARMORIQ_CSRG_URL : (process.env.ARMORIQ_CSRG_URL = csrg)));
   standIn.answer("policyBundle", () => ({ status: 200, body: { orgId: "org-1", agents: [] } }));
   const config = {
     mode: "enforce",
@@ -46,7 +49,6 @@ async function setup(t) {
     policyFile: path.join(dataDir, "policy.json"),
     runtimeFile: path.join(dataDir, "runtime.json"),
     backendEndpoint: standIn.url,
-    iapEndpoint: standIn.url,
     proxyEndpoint: standIn.url,
     apiKey: "ak_test_hookplan000000000000000000",
     useSdkIntent: true,
@@ -352,7 +354,7 @@ test("the policy server asks the keeper for a token as soon as a plan is registe
       ARMORCODEX_DATA_DIR: path.join(home, "data"),
       BACKEND_ENDPOINT: standIn.url,
       ARMORCODEX_PROXY_ENDPOINT: standIn.url,
-      ARMORCODEX_IAP_ENDPOINT: standIn.url
+      ARMORIQ_CSRG_URL: standIn.url
     },
     stderr: "pipe"
   });

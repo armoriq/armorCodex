@@ -13,7 +13,7 @@ import { keepSessions, keeperLogin, recordPlan } from "../plugins/armorcodex/scr
 import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk-next/plugin/testing"
+  "@armoriq/sdk/plugin/testing"
 );
 
 // Captured from conmap-auto's GET /policy/bundles/current?agent=armorcodex: an
@@ -42,7 +42,11 @@ async function edges(t, answer, handler = notFound) {
   const standIn = await startStandIn();
   standIn.answer("policyBundle", typeof answer === "function" ? answer : serveBundle(answer));
   const server = await backend(handler);
+  const csrg = process.env.ARMORIQ_CSRG_URL;
+  process.env.ARMORIQ_CSRG_URL = standIn.url;
   t.after(async () => {
+    if (csrg === undefined) delete process.env.ARMORIQ_CSRG_URL;
+    else process.env.ARMORIQ_CSRG_URL = csrg;
     server.close();
     await standIn.close();
   });
@@ -72,7 +76,6 @@ async function config(server, overrides = {}) {
     apiKey: "ak_test_policyv2000000000000000000000",
     backendEndpoint: server.url,
     proxyEndpoint: server.proxy,
-    iapEndpoint: server.proxy,
     policyAgentId: "armorcodex",
     auditEnabled: false,
     intentRequired: false,

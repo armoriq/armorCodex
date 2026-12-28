@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 let pluginModule;
 
 export function plugin() {
-  pluginModule ??= require("@armoriq/sdk-next/plugin");
+  pluginModule ??= require("@armoriq/sdk/plugin");
   return pluginModule;
 }
 
@@ -19,7 +19,7 @@ export function keyRejectedError() {
 const edges = new Map();
 
 export function edgeFor(config, { inProcessHook }) {
-  const key = JSON.stringify([config.backendEndpoint, config.apiKey, inProcessHook]);
+  const key = JSON.stringify([config.backendEndpoint, config.proxyEndpoint, config.apiKey, inProcessHook]);
   if (!edges.has(key)) {
     edges.set(
       key,
@@ -29,8 +29,7 @@ export function edgeFor(config, { inProcessHook }) {
         client: CLIENT,
         monitorAware: true,
         inProcessHook,
-        ...(config.proxyEndpoint ? { proxyEndpoint: config.proxyEndpoint } : {}),
-        ...(config.iapEndpoint ? { csrgEndpoint: config.iapEndpoint } : {})
+        ...(config.proxyEndpoint ? { proxyEndpoint: config.proxyEndpoint } : {})
       })
     );
   }
