@@ -124,13 +124,23 @@ export async function recordPlan(config, sessionId, plan, { login, policyHash })
   throw new Error("the session's keeper record kept changing; register the plan again");
 }
 
+async function takeRevokeClaims(config) {
+  const prefix = `${REVOKE_QUEUE}.taken-`;
+  const claimName = (suffix) => path.join(config.dataDir, `${prefix}${process.pid}-${Date.now()}-${suffix}`);
+  const fresh = claimName("queue");
+  const taken = (await renameIfExists(path.join(config.dataDir, REVOKE_QUEUE), fresh)) ? [fresh] : [];
+  for (const name of await readdir(config.dataDir).catch(() => [])) {
+    const owner = Number(name.slice(prefix.length).split("-")[0]);
+    if (!name.startsWith(prefix) || owner === process.pid || isAlive(owner)) continue;
+    const adopted = claimName(name.slice(prefix.length));
+    if (await renameIfExists(path.join(config.dataDir, name), adopted)) taken.push(adopted);
+  }
+  return taken;
+}
+
 async function sendQueuedRevokes(config, login, edge) {
-  const queue = path.join(config.dataDir, REVOKE_QUEUE);
-  await renameIfExists(queue, `${queue}.taken-${process.pid}-${Date.now()}`);
-  const claims = (await readdir(config.dataDir).catch(() => [])).filter((name) => name.startsWith(`${REVOKE_QUEUE}.taken-`));
   const ctx = { transport: edge.backgroundTransport() };
-  for (const name of claims) {
-    const claim = path.join(config.dataDir, name);
+  for (const claim of await takeRevokeClaims(config)) {
     const live = (await readNdjsonLines(claim)).filter((line) => unexpired(line.token));
     for (const line of live) {
       if (line.login === login) {

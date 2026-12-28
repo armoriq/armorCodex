@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { handlePreToolUse, handleSessionEnd, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { normalizeIntentPlan } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
+import { queueRevoke } from "../plugins/armorcodex/scripts/lib/keeper-session.mjs";
 import {
   keepSessions,
   keeperLogin,
@@ -315,6 +316,25 @@ test("SessionEnd queues its live token's revoke under the token's login and the 
     [["jwt-old", "plan-old", "armorcodex:session-ended", false]]
   );
   assert.deepEqual((await queuedRevokes(config)).map((line) => line.login), ["other-login"]);
+});
+
+test("the keeper leaves a live process's revoke claim alone and takes over a dead one's", async (t) => {
+  const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+  for (const [owner, pid, revokes, queue, claimLeft] of [
+    ["live", process.ppid, 0, [], true],
+    ["dead", deadPid, 1, ["other-login"], false]
+  ]) {
+    const { config, standIn, login } = await setup(t);
+    const token = { jwtToken: "jwt-old", planId: "plan-old", expiresAt: Math.floor(Date.now() / 1000) + 3600 };
+    await queueRevoke(config, token, "armorcodex:session-ended", login);
+    await queueRevoke(config, token, "armorcodex:session-ended", "other-login");
+    const claim = path.join(config.dataDir, `revoke-requests.jsonl.taken-${pid}-1`);
+    await rename(path.join(config.dataDir, "revoke-requests.jsonl"), claim);
+    await keepSessions(config);
+    assert.equal(standIn.requests.filter((request) => request.route === "revoke").length, revokes, owner);
+    assert.deepEqual((await queuedRevokes(config)).map((line) => line.login), queue, owner);
+    assert.equal(await stat(claim).then(() => true, () => false), claimLeft, owner);
+  }
 });
 
 test("the policy server asks the keeper for a token as soon as a plan is registered", async (t) => {
