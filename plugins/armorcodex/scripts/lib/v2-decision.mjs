@@ -1,9 +1,8 @@
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
 import { buildAuthHeaders, isPlainObject, normalizeToolName } from "./common.mjs";
-import { classifyStatus, recordBackendOutcome } from "./backend-posture.mjs";
+import { classifyStatus, keyFingerprint, recordBackendOutcome } from "./backend-posture.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 import { sdkModule, sdkPeer } from "./sdk.mjs";
 
@@ -11,7 +10,6 @@ export const VERDICT_RANK = { allow: 0, hold: 1, block: 2 };
 const BUNDLE_TIMEOUT_MS = 5000;
 
 const bundleFile = (config) => path.join(config.dataDir, "policy-bundle.json");
-const keyFingerprint = (apiKey) => createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
 
 function bundleHttpClient(config, outcome) {
   return {
@@ -51,7 +49,7 @@ async function currentBundle(config) {
   const { PolicyBundleCache, BUNDLE_REVALIDATE_MS } = sdkModule("policy-bundle");
   if (typeof PolicyBundleCache !== "function") return { state: { status: "unavailable" }, outcome: {} };
   const agentId = config.policyAgentId;
-  const identity = { backend: config.backendEndpoint, key: keyFingerprint(config.apiKey), agentId };
+  const identity = { backend: config.backendEndpoint, key: keyFingerprint(config.apiKey, config.backendEndpoint), agentId };
   const outcome = {};
   const cache = new PolicyBundleCache(() => ({
     httpClient: bundleHttpClient(config, outcome),

@@ -10,15 +10,15 @@ import { getSdkClient } from "../plugins/armorcodex/scripts/lib/intent.mjs";
 const manifest = JSON.parse(readFileSync(new URL("../plugins/armorcodex/package.json", import.meta.url), "utf8"));
 
 test("the channel comes from the SDK package the plugin depends on", () => {
-  assert.deepEqual(clientIdentity({ version: "1.2.3", dependencies: { "@armoriq/sdk-dev": "^0.8.16" } }), {
-    product: "armorcodex-dev",
+  assert.deepEqual(clientIdentity({ version: "1.2.3", dependencies: { "@armoriq/sdk": "^0.8.16" } }), {
+    product: "armorcodex",
     version: "1.2.3",
   });
   assert.deepEqual(clientIdentity({ version: "1.2.3", dependencies: { "@armoriq/sdk": "^0.9.0" } }), {
     product: "armorcodex",
     version: "1.2.3",
   });
-  assert.deepEqual(CLIENT, { product: "armorcodex-dev", version: manifest.version });
+  assert.deepEqual(CLIENT, { product: "armorcodex", version: manifest.version });
 });
 
 test("the audit batch request carries the X-ArmorIQ-Client header", async (t) => {
@@ -39,7 +39,7 @@ test("the audit batch request carries the X-ArmorIQ-Client header", async (t) =>
 
   await svc.shipAuditBatch([{ tool: "Read" }]);
 
-  assert.deepEqual(seen, [`/iap/audit/batch armorcodex-dev/${manifest.version}`]);
+  assert.deepEqual(seen, [`/iap/audit/batch armorcodex/${manifest.version}`]);
 });
 
 test("the SDK client is built with ArmorCodex's client identity", () => {
