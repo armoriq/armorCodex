@@ -37,10 +37,8 @@ async function setup({ mode = "enforce", planCheck }) {
   };
   const expiresAt = Math.floor(Date.now() / 1000) + 600;
   const token = { planId: randomUUID(), expiresAt, plan: PLAN, planCheck };
-  await writeFile(
-    path.join(dataDir, `pending-plan.${SESSION}.json`),
-    JSON.stringify({ plan: PLAN, tokenRaw: JSON.stringify(token), allowedActions: [], expiresAt, planCheck })
-  );
+  const session = { plan: PLAN, intentTokenRaw: JSON.stringify(token), allowedActions: [], expiresAt, planCheck };
+  await writeFile(config.runtimeFile, JSON.stringify({ sessions: { [SESSION]: { ...session, updatedAt: expiresAt - 600 } } }));
   return config;
 }
 

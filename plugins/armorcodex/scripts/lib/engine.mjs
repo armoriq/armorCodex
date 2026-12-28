@@ -25,7 +25,7 @@ import {
   postureOf,
   toolCapability
 } from "./backend-posture.mjs";
-import { appendNdjsonLine, readJson, writePrivateFile } from "./fs-store.mjs";
+import { appendNdjsonLine, writePrivateFile } from "./fs-store.mjs";
 import { readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { autoUpdate, defaultInstallHome } from "./update-apply.mjs";
@@ -457,14 +457,6 @@ export async function handleUserPromptSubmit(input, config) {
 // PreToolUse
 // ---------------------------------------------------------------------------
 
-async function readIssuedPlan(pendingPath) {
-  for (;;) {
-    const pending = await readJson(pendingPath, null);
-    if (pending?.status !== "issuing" || !(Date.now() < pending.deadlineAt)) return pending;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
 export async function handlePreToolUse(input, config) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
@@ -528,39 +520,7 @@ export async function handlePreToolUse(input, config) {
     return null;
   }
 
-  // --- Consume pending plan from register_intent_plan MCP tool ---
-  // Always consume if a pending file exists — the MCP handler only writes
-  // it when Codex has registered a NEW plan, and stale plans must be
-  // overwritten so each prompt gets its own plan boundary.
-  // This load is reused for the rest of the PreToolUse handler instead of
-  // reloading from disk below (fewer disk reads on the hot path).
   const runtimeState = await loadRuntimeState(config.runtimeFile);
-  const pendingPath = sessionId
-    ? path.join(config.dataDir, `pending-plan.${sessionId}.json`)
-    : null;
-  const pending = pendingPath ? await readIssuedPlan(pendingPath) : null;
-  if (pending?.status === "issuing") {
-    const deny = await denyOrAllow(
-      input,
-      config,
-      "ArmorCodex intent token was not issued in time: call register_intent_plan again, then retry the tool"
-    );
-    if (deny) {
-      return deny;
-    }
-  }
-  if (pending && (pending.tokenRaw || pending.plan)) {
-    upsertSession(runtimeState, sessionId, {
-      intentTokenRaw: pending.tokenRaw || "",
-      plan: pending.plan,
-      allowedActions: Array.isArray(pending.allowedActions) ? pending.allowedActions : [],
-      expiresAt: pending.expiresAt,
-      planCheck: pending.planCheck
-    });
-    await saveRuntimeState(config.runtimeFile, runtimeState);
-    await unlink(pendingPath).catch(() => {});
-    debugLog(config, "consumed pending plan from register_intent_plan");
-  }
 
   // --- Policy: org v2 bundle and local armor.policy.v1, strictest wins ---
   const { policyState, decision } = await decidePolicy(input, config, toolName, toolInput);

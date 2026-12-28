@@ -51,6 +51,8 @@ const READ_ONLY = new Set([
 const STATE_NAMES = [
   "policy.json",
   "runtime.json",
+  "keeper.lease",
+  "revoke-requests.jsonl",
   "posture",
   "bundles",
   "bundle-refusals",
@@ -65,7 +67,7 @@ const STATE_NAMES = [
   "usage-live",
   "credentials.json"
 ];
-const STATE_PATTERN = /^(pending-plan\..+\.json|obs-turn\..+\.ndjson)$/;
+const STATE_PATTERN = /^obs-turn\..+\.ndjson$/;
 const POLICY_ADMIN =
   /armor-policy-commands|handleArmorPolicyCommand|applyPolicyCommand|persistNextState|stageAndFormat|policy-pending/i;
 const INTERPRETERS = new Set([

@@ -17,11 +17,13 @@ UserPromptSubmit
 
 register_intent_plan MCP tool
   -> validate canonical plan schema
-  -> optionally request ArmorIQ signed token
-  -> write pending-plan.json
+  -> record the plan and a keeper request in runtime.json
+
+policy MCP server, every 5 s
+  -> SDK keeper mints, refreshes or re-anchors the session's token
 
 PreToolUse(Bash)
-  -> consume pending-plan.json
+  -> read the session's plan and token from runtime.json
   -> evaluate policy
   -> verify local/signed intent
   -> allow or deny command
