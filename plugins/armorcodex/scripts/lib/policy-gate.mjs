@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
-import { buildAuthHeaders, isPlainObject, normalizeToolName, postJson } from "./common.mjs";
+import { noteOutcome } from "./backend-posture.mjs";
+import { isPlainObject, normalizeToolName } from "./common.mjs";
+import { edgeFor, plugin } from "./edge.mjs";
 import { readJson, writeJson, writePrivateFile } from "./fs-store.mjs";
+import { runtimeSessionStore } from "./session-store.mjs";
 import { VERDICT_RANK, mcpCall } from "./v2-decision.mjs";
 
 const HOLD_MEMORY_MS = 60 * 60 * 1000;
@@ -70,167 +73,85 @@ async function readHolds(config, sessionId) {
   );
 }
 
-function signedToken(intentTokenRaw) {
+const NEEDS_NEW_PLAN = {
+  too_large: "ArmorIQ cannot sign this session's plan because it is too large",
+  revoked: "this session's ArmorIQ token was revoked",
+  no_plan: "this session has no signed intent plan to attach an approval request to"
+};
+
+async function checkHeld(config, sessionId, toolName, args) {
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") throw new Error("this device is not signed in to ArmorIQ");
+  const { tool, mcpServer } = mcpCall(toolName);
+  const store = runtimeSessionStore(config, config.useSdkIntent ? edge.loginTag : null);
   try {
-    const token = JSON.parse(intentTokenRaw);
-    const jwt = typeof token.jwtToken === "string" ? token.jwtToken : "";
-    let claims = {};
-    try {
-      claims = JSON.parse(Buffer.from(jwt.split(".")[1] ?? "", "base64url").toString("utf8"));
-    } catch {
-      claims = {};
-    }
-    const planId = token.planId ?? token.rawToken?.plan_id ?? claims.plan_id;
-    return jwt && typeof planId === "string" ? { jwt_token: jwt, plan_id: planId, agentId: claims.agent_id } : null;
-  } catch {
-    return null;
-  }
-}
-
-async function fileDelegation(config, { holds, key, callId, token, tool, domain, args, reason }) {
-  if (holds[key]?.delegationId) return { delegationId: holds[key].delegationId };
-  if (!config.userEmail) return { error: "the signed-in ArmorIQ profile has no email" };
-  const headers = { ...buildAuthHeaders(config), "X-User-Email": config.userEmail };
-  const timeout = config.timeoutMs || 8000;
-  const role = await getJson(`${config.backendEndpoint}/delegation/my-role`, headers, timeout).catch(() => null);
-  const res = await postJson(
-    `${config.backendEndpoint}/delegation/request`,
-    {
+    return await plugin().checkHeldCall(edge, store, sessionId, {
+      mcp: mcpServer ?? config.mcpName,
       tool,
-      action: "execute",
       arguments: args,
-      requesterEmail: config.userEmail,
-      requesterRole: role?.role || "agent_user",
-      requesterLimit: Number(role?.limit) || 0,
-      domain,
-      planId: token.plan_id,
-      reason
-    },
-    headers,
-    timeout
-  );
-  const body = unwrap(res.data);
-  if (!res.ok || typeof body?.delegationId !== "string") {
-    return { error: `HTTP ${res.status}${body?.message ? `: ${body.message}` : ""}` };
+      userEmail: config.userEmail || undefined,
+      agentId: config.agentId
+    });
+  } catch (error) {
+    noteOutcome(config, error);
+    throw error;
   }
-  holds[key] = { state: "requested", delegationId: body.delegationId, callId, token, at: Date.now() };
-  return { delegationId: body.delegationId };
 }
 
-async function enforceUnder(config, token, { tool, domain, args }) {
-  const res = await postJson(
-    `${config.backendEndpoint}/iap/sdk/enforce`,
-    {
-      tool,
-      mcp: domain,
-      arguments: args,
-      intent_token: { jwt_token: token.jwt_token, plan_id: token.plan_id },
-      agent_id: token.agentId || config.agentId,
-      user_email: config.userEmail || undefined
-    },
-    buildAuthHeaders(config),
-    config.timeoutMs || 8000
-  );
-  return { ok: res.ok, status: res.status, verdict: unwrap(res.data) ?? {} };
-}
-
-/**
- * The request this session filed for the same call under an earlier plan. Codex
- * registers a new plan every turn, while the backend spends an approval only under
- * the plan it was filed for, so an approved one is spent with that plan's token.
- */
-async function earlierRequest(config, holds, callId, call, planId) {
-  const [key, entry] = Object.entries(holds)
-    .filter(([, h]) => h?.callId === callId && h.delegationId && h.token && h.token.plan_id !== planId)
-    .sort(([, a], [, b]) => b.at - a.at)[0] ?? [];
-  if (!entry) return null;
-  delete holds[key];
-  const url = `${config.backendEndpoint}/delegation/${encodeURIComponent(entry.delegationId)}/status`;
-  const status = (await getJson(url, buildAuthHeaders(config), config.timeoutMs || 8000).catch(() => null))?.status;
-  if (status === "pending") {
-    holds[key] = entry;
-    return { delegationId: entry.delegationId };
-  }
-  if (status !== "approved") return null;
-  const res = await enforceUnder(config, entry.token, call);
-  return res.ok && res.verdict.allowed === true ? { verdict: res.verdict } : null;
-}
-
-async function getJson(url, headers, timeoutMs) {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-  return res.ok ? unwrap(await res.json()) : null;
-}
-
-const unwrap = (data) => (isPlainObject(data?.data) && !("allowed" in data) && !("delegationId" in data) ? data.data : data);
-
-/**
- * A held call is decided by the workspace: the backend's enforce either spends an
- * approval another member granted for this exact call (plan, tool, arguments), or
- * the call is stopped and an approval request is filed for it. Any failure stops it.
- */
-export async function resolveHold(config, input, decision, intentTokenRaw) {
+export async function resolveHold(config, input, decision) {
   const toolName = input.tool_name;
   const name = decision.record.policy_name ? `"${decision.record.policy_name}" ` : "";
   const head = `ArmorIQ policy ${name}holds ${toolName} for approval (${decision.reason})`;
-  const token = intentTokenRaw ? signedToken(intentTokenRaw) : null;
-  if (!token) {
-    return {
-      action: "block",
-      reason: `${head}. This session has no signed intent plan to attach an approval request to: call register_intent_plan, then retry`
-    };
-  }
-  const { tool, mcpServer } = mcpCall(toolName);
-  const domain = mcpServer ?? config.mcpName;
-  const args = isPlainObject(input.tool_input) ? input.tool_input : {};
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const holds = await readHolds(config, sessionId);
   const shape = callShape(toolName, input.tool_input);
-  if (holds[shape]?.state === "approved") {
+  if (holds[shape]) {
     delete holds[shape];
     await writeJson(holdsPath(config, sessionId), holds);
   }
-  const call = { tool, domain, args };
-  const callId = createHash("sha256").update(JSON.stringify([domain, tool, args])).digest("hex").slice(0, 32);
-  const key = createHash("sha256").update(JSON.stringify([token.plan_id, domain, tool, args])).digest("hex").slice(0, 32);
-  const approve = async (verdict) => {
-    const delegationId = verdict.metadata?.delegationId;
-    delete holds[key];
-    holds[shape] = { state: "approved", delegationId, at: Date.now() };
-    await writeJson(holdsPath(config, sessionId), holds);
-    return { action: "allow", delegationId };
-  };
-  const waiting = (delegationId) => ({
-    action: "block",
-    delegationId,
-    reason:
-      `${head}. Approval request ${delegationId} is waiting for another member of the workspace; ` +
-      "retry the same call unchanged after it is approved"
-  });
+  let answer;
   try {
-    const { ok, status, verdict } = await enforceUnder(config, token, call);
-    if (!ok) return { action: "block", reason: `${head}. The approval check failed (HTTP ${status}), so it is blocked` };
-    if (verdict.allowed === true) return await approve(verdict);
-    if (verdict.enforcementAction !== "hold") {
-      return { action: "block", reason: `${head}. ${verdict.message || verdict.reason || "The approval check blocked it"}` };
-    }
-    const earlier = await earlierRequest(config, holds, callId, call, token.plan_id);
-    if (earlier?.verdict) return await approve(earlier.verdict);
-    if (earlier?.delegationId) {
-      await writeJson(holdsPath(config, sessionId), holds);
-      return waiting(earlier.delegationId);
-    }
-    const filed = await fileDelegation(config, { holds, key, callId, token, tool, domain, args, reason: verdict.reason });
-    await writeJson(holdsPath(config, sessionId), holds);
-    if (!filed.delegationId) {
-      return { action: "block", reason: `${head}. The approval request could not be filed (${filed.error}), so it is blocked` };
-    }
-    return waiting(filed.delegationId);
+    answer = await checkHeld(config, sessionId, toolName, isPlainObject(input.tool_input) ? input.tool_input : {});
   } catch (error) {
     return {
       action: "block",
       reason: `${head}. The approval check failed (${error instanceof Error ? error.message : error}), so it is blocked`
     };
   }
+  if (answer.kind === "allow") {
+    holds[shape] = { state: "approved", at: Date.now() };
+    await writeJson(holdsPath(config, sessionId), holds);
+    return { action: "allow" };
+  }
+  if (answer.kind === "block") {
+    return { action: "block", reason: `${head}. ${answer.reason || "The approval check blocked it"}` };
+  }
+  if (answer.kind === "no_token" && NEEDS_NEW_PLAN[answer.reason]) {
+    return {
+      action: "block",
+      reason: `${head}. ${NEEDS_NEW_PLAN[answer.reason]}: call register_intent_plan, then retry`
+    };
+  }
+  if (answer.kind === "no_token") {
+    return {
+      action: "hold",
+      reason: `${head}. The approval request is filed once this plan's token is ready, in a few seconds; retry the same call then`
+    };
+  }
+  if (answer.kind === "retry_later") {
+    return {
+      action: "hold",
+      reason: `${head}. ArmorIQ asked to wait ${Math.ceil(answer.retryAfterMs / 1000)} s; retry the same call then`
+    };
+  }
+  return {
+    action: "hold",
+    delegationId: answer.delegationId,
+    reason: answer.delegationId
+      ? `${head}. Approval request ${answer.delegationId} is waiting for another member of the workspace; ` +
+        "retry the same call unchanged after it is approved"
+      : `${head}. ArmorIQ did not file an approval request`
+  };
 }
 
 /** The workspace approval PreToolUse spent for this call, if any. */
