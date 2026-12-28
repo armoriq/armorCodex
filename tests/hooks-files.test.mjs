@@ -32,11 +32,15 @@ function pluginCopy(t) {
   const { version } = JSON.parse(readFileSync(path.join(plugin, "package.json"), "utf8"));
   const lock = createHash("sha256").update(readFileSync(path.join(plugin, "package-lock.json"))).digest("hex").slice(0, 16);
   writeFileSync(path.join(plugin, "node_modules", ".armorcodex-installed"), `${version}+${lock}`);
-  return { root, plugin };
+  const checkout = path.join(root, "checkout");
+  mkdirSync(path.join(checkout, "plugins"), { recursive: true });
+  symlinkSync(plugin, path.join(checkout, "plugins", "armorcodex"));
+  assert.equal(spawnSync("git", ["init", "-q", checkout]).status, 0);
+  return { root, plugin, checkout };
 }
 
 test("the repo-local hooks file starts ArmorCodex from a plugin copy outside git and from the checkout root", (t) => {
-  const { root, plugin } = pluginCopy(t);
+  const { root, plugin, checkout } = pluginCopy(t);
   const { hooks } = JSON.parse(readFileSync(path.join(plugin, ".codex", "hooks.json"), "utf8"));
   const env = {
     PATH: process.env.PATH,
@@ -47,7 +51,7 @@ test("the repo-local hooks file starts ArmorCodex from a plugin copy outside git
     ARMORIQ_USAGE_PING_DISABLED: "1",
     GIT_CEILING_DIRECTORIES: path.dirname(root)
   };
-  for (const cwd of [plugin, path.join(plugin, "scripts", "lib"), fileURLToPath(new URL("..", import.meta.url))]) {
+  for (const cwd of [plugin, path.join(plugin, "scripts", "lib"), checkout]) {
     for (const [event, groups] of Object.entries(hooks)) {
       for (const { command } of groups.flatMap((group) => group.hooks)) {
         const run = spawnSync("/bin/sh", ["-c", command], { cwd, env, input: "", encoding: "utf8" });
