@@ -1,16 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 import { signIn } from "./helpers/login.mjs";
 
 const HOOK_ROUTER = path.join(path.dirname(fileURLToPath(import.meta.url)), "../plugins/armorcodex/scripts/hook-router.mjs");
 
 const REPORT_SDK_ROOT = `data:text/javascript,${encodeURIComponent(
-  'import Module from "node:module";process.on("exit",()=>{for(const k of Object.keys(Module._cache))if(/@armoriq\\/sdk\\/dist\\/index\\.js$|\\/node_modules\\/axios\\//.test(k))process.stderr.write("loaded "+k+"\\n")});'
+  'import Module from "node:module";process.on("exit",()=>{for(const k of Object.keys(Module._cache))if(/@armoriq\\/sdk(-next)?\\/dist\\/index\\.js$|\\/node_modules\\/axios\\//.test(k))process.stderr.write("loaded "+k+"\\n")});'
 )}`;
 
 const PAYLOADS = [
@@ -27,7 +28,7 @@ async function runCold(payload, { signedIn }) {
   const env = { PATH: process.env.PATH, HOME: dataDir, ARMORCODEX_DATA_DIR: dataDir };
   if (signedIn) {
     signIn(dataDir, { backend: BACKEND, apiKey: "ak_test_coldstart0000000000000000000" });
-    Object.assign(env, { BACKEND_ENDPOINT: BACKEND, IAP_ENDPOINT: BACKEND, PROXY_ENDPOINT: BACKEND });
+    Object.assign(env, { BACKEND_ENDPOINT: BACKEND, ARMORCODEX_IAP_ENDPOINT: BACKEND, ARMORCODEX_PROXY_ENDPOINT: BACKEND });
   } else {
     env.ARMORIQ_API_KEY = "";
   }
@@ -51,6 +52,5 @@ test("PreToolUse signed in loads neither the SDK root nor axios", () => runCold(
 
 test("PostToolUse signed in writes its audit row without the SDK root or axios", async () => {
   const dataDir = await runCold(PAYLOADS[1], { signedIn: true });
-  const rows = (await readFile(path.join(dataDir, "audit", "current.jsonl"), "utf8")).split("\n").filter(Boolean);
-  assert.equal(rows.length, 1);
+  assert.equal(queuedRows(dataDir).length, 1);
 });

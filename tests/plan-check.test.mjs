@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { handlePostToolUse, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { requestIntent } from "../plugins/armorcodex/scripts/lib/intent.mjs";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const { ArmorIQClient } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
   "@armoriq/sdk"
@@ -43,16 +44,6 @@ async function setup({ mode = "enforce", planCheck }) {
   return config;
 }
 
-async function walRows(config) {
-  try {
-    const raw = await readFile(path.join(config.dataDir, "audit", "current.jsonl"), "utf8");
-    return raw.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
-}
-
 const preToolUse = (config, toolName, toolInput = {}) =>
   handlePreToolUse({ hook_event_name: "PreToolUse", session_id: SESSION, tool_name: toolName, tool_input: toolInput }, config);
 const decisionOf = (output) => output?.hookSpecificOutput?.permissionDecision ?? "allow";
@@ -71,7 +62,7 @@ test("enforce mode denies a tool the plan check lists, even when the check passe
   assert.equal(decisionOf(decision), "deny");
   assert.match(decision.hookSpecificOutput.permissionDecisionReason, /ArmorIQ plan check denied Bash \(block:no-shell\)/);
   assert.equal(decisionOf(await preToolUse(config, "webrun", { q: "x" })), "allow");
-  assert.deepEqual((await walRows(config)).map((row) => [row.status, row.tool]), [["blocked", "Bash"]]);
+  assert.deepEqual((queuedRows(config.dataDir)).map((row) => [row.status, row.tool]), [["blocked", "Bash"]]);
 });
 
 test("enforce mode denies a listed tool when the check did not validate", async () => {
@@ -97,7 +88,7 @@ test("monitor mode allows a listed tool, logs it, and its row records the plan c
   );
   t.mock.restoreAll();
   assert.match(stderr.join(""), /\[armorcodex\] monitor mode: ArmorIQ plan check denied Bash \(block:no-shell\); allowing it/);
-  assert.deepEqual(await walRows(config), []);
+  assert.deepEqual(queuedRows(config.dataDir), []);
   const logPath = path.join(config.dataDir, "monitor.jsonl");
   const [entry, ...rest] = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(rest, []);
@@ -112,7 +103,7 @@ test("monitor mode allows a listed tool, logs it, and its row records the plan c
     { hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "call_1", tool_response: "ok" },
     config
   );
-  const rows = await walRows(config);
+  const rows = queuedRows(config.dataDir);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "success");
   assert.deepEqual(rows[0].input.armoriq_policy, {
@@ -133,7 +124,7 @@ test("a monitor-mode call the plan check allows carries no unenforced verdict", 
     { hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "webrun", tool_input: { q: "x" }, tool_use_id: "call_2", tool_response: "ok" },
     config
   );
-  const [row] = await walRows(config);
+  const [row] = queuedRows(config.dataDir);
   assert.deepEqual(row.input.armoriq_policy, { source: "default" });
 });
 

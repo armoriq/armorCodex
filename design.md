@@ -43,6 +43,8 @@ PostToolUse(Bash)
 | `scripts/lib/intent-schema.mjs` | Shared intent plan schema |
 | `scripts/lib/intent.mjs` | Token parsing and plan matching |
 | `scripts/lib/policy.mjs` | Local rule parsing and policy evaluation |
+| `scripts/lib/edge.mjs` | SDK plugin edge: audit queue append and backlog |
+| `scripts/lib/audit-drain.mjs` | Audit queue drain run by the policy MCP server |
 | `scripts/lib/iap-service.mjs` | ArmorIQ backend integration |
 | `scripts/lib/runtime-state.mjs` | File-backed session state |
 

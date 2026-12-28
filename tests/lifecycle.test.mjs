@@ -10,6 +10,7 @@ import {
   handlePostToolUse,
   handlePostToolUseFailure
 } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
 // These cover session bookkeeping, not updates. Without the opt-out every
 // SessionStart below makes a live api.github.com request.
@@ -117,17 +118,7 @@ test("handlePostToolUse returns null when audit disabled", async () => {
   assert.equal(output, null);
 });
 
-async function readWalRows(dataDir) {
-  const { readFile } = await import("node:fs/promises");
-  const walPath = path.join(dataDir, "audit", "current.jsonl");
-  const raw = await readFile(walPath, "utf8");
-  return raw
-    .split("\n")
-    .filter((line) => line.length > 0)
-    .map((line) => JSON.parse(line));
-}
-
-test("handlePostToolUse enqueues audit row to WAL when enabled", async () => {
+test("handlePostToolUse queues an audit row when enabled", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorcodex-test-"));
   const config = buildConfig(tmp, { auditEnabled: true, apiKey: "test-key" });
   await handleSessionStart(
@@ -145,16 +136,14 @@ test("handlePostToolUse enqueues audit row to WAL when enabled", async () => {
     },
     config
   );
-  await new Promise((resolve) => setTimeout(resolve, 50));
-
   assert.equal(output, null);
-  const rows = await readWalRows(config.dataDir);
+  const rows = queuedRows(config.dataDir);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].action, "Read");
   assert.equal(rows[0].status, "success");
 });
 
-test("handlePostToolUseFailure enqueues failed-status row to WAL", async () => {
+test("handlePostToolUseFailure queues a failed-status row", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorcodex-test-"));
   const config = buildConfig(tmp, { auditEnabled: true, apiKey: "test-key" });
   await handleSessionStart(
@@ -172,9 +161,7 @@ test("handlePostToolUseFailure enqueues failed-status row to WAL", async () => {
     },
     config
   );
-  await new Promise((resolve) => setTimeout(resolve, 50));
-
-  const rows = await readWalRows(config.dataDir);
+  const rows = queuedRows(config.dataDir);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "failed");
   assert.equal(rows[0].error_message, "Command failed with exit code 1");

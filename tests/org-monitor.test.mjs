@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { signIn } from "./helpers/login.mjs";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_orgmonitor000000000000000000";
@@ -61,8 +62,8 @@ async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = 
     TMPDIR: os.tmpdir(),
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: backend.url,
-    IAP_ENDPOINT: backend.url,
-    PROXY_ENDPOINT: backend.url,
+    ARMORCODEX_IAP_ENDPOINT: backend.url,
+    ARMORCODEX_PROXY_ENDPOINT: backend.url,
     ARMORCODEX_NO_AUTO_UPDATE: "1",
     ...extraEnv
   };
@@ -83,12 +84,6 @@ async function run(env, stdin) {
 
 const hook = async (env, payload) => (await run(env, JSON.stringify({ session_id: "s-monitor", ...payload }))).output;
 
-function walRows(dataDir) {
-  const file = path.join(dataDir, "audit", "current.jsonl");
-  if (!fs.existsSync(file)) return [];
-  return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-}
-
 const bash = { tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "call_bash_1" };
 
 async function session(env) {
@@ -107,7 +102,7 @@ test("Quiet: the session shows nothing, a denied call runs, and its row says Enf
   assert.equal(await hook(env, { hook_event_name: "PermissionRequest", ...bash }), null);
   await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
 
-  const rows = walRows(dataDir);
+  const rows = queuedRows(dataDir);
   assert.deepEqual(
     rows.map((r) => [r.tool, r.status, r.would_be]),
     [["Bash", "success", "block"]]
@@ -136,7 +131,7 @@ for (const [name, answer, extraEnv] of [
     assert.equal(start?.hookSpecificOutput?.additionalContext, "ArmorCodex active (ENFORCING, intent=required)");
     assert.equal(pre?.hookSpecificOutput?.permissionDecision, "deny");
     assert.deepEqual(
-      walRows(dataDir).map((r) => [r.tool, r.status, r.would_be]),
+      queuedRows(dataDir).map((r) => [r.tool, r.status, r.would_be]),
       [["Bash", "blocked", undefined]]
     );
   });
@@ -212,7 +207,7 @@ test("each local switch that turns enforcement down is reported on the call's au
   await hook(env, { hook_event_name: "SessionStart", source: "startup" });
   assert.equal(await hook(env, { hook_event_name: "PreToolUse", ...bash }), null);
   await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
-  const [row] = walRows(dataDir);
+  const [row] = queuedRows(dataDir);
   assert.deepEqual(row.input.armoriq_policy.local_overrides, [
     "ARMORCODEX_MODE=monitor",
     "ARMORCODEX_POLICY_V2=false",
@@ -291,6 +286,6 @@ test("Quiet: a v2 hold runs, is recorded as a would-be hold, and files no approv
   assert.equal(pre, null);
   await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
 
-  assert.deepEqual(walRows(dataDir).map((r) => [r.tool, r.status, r.would_be]), [["Bash", "success", "hold"]]);
+  assert.deepEqual(queuedRows(dataDir).map((r) => [r.tool, r.status, r.would_be]), [["Bash", "success", "hold"]]);
   assert.equal(backend.state.paths.includes("/iap/sdk/enforce"), false);
 });
