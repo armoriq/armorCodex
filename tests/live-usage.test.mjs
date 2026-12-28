@@ -15,6 +15,7 @@ import {
   GENERATION,
   HANG,
   home,
+  idle,
   isoAgo,
   KEY,
   meta,
@@ -52,6 +53,7 @@ async function withSession(loggedInAt, fn) {
   const h = home(b.url, loggedInAt);
   try {
     await fn(b, h);
+    await idle(h);
   } finally {
     await closeBackend(b);
     rmSync(h, { recursive: true, force: true });
