@@ -16,7 +16,7 @@ import {
   parsePolicyTextCommand
 } from "./lib/policy.mjs";
 import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-commands.mjs";
-import { auditDrainer, auditQueueFor } from "./lib/audit-drain.mjs";
+import { auditDrainer, auditPosture, auditQueueFor } from "./lib/audit-drain.mjs";
 import { BACKEND_UNREACHABLE, STATUS_COMMAND, backendPosture, recordBackendOutcome } from "./lib/backend-posture.mjs";
 
 const MATCHER_OPERATORS = z
@@ -157,10 +157,8 @@ const AUDIT_DRAIN_MS = 5000;
 const SHUTDOWN_DRAIN_MS = 3000;
 
 function noteAuditOutcome({ config }, outcome, started) {
-  if (outcome instanceof Error) {
-    return recordBackendOutcome(config, outcome.name === "KeyRejectedError" ? "signed_out" : "unreachable", started);
-  }
-  if (outcome.status === "sent") return recordBackendOutcome(config, "ok", started);
+  const posture = auditPosture(outcome);
+  if (posture) return recordBackendOutcome(config, posture, started);
 }
 
 async function run() {

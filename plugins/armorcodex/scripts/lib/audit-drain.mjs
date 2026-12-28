@@ -9,6 +9,13 @@ export function auditQueueFor(config) {
   return { config, tag: edge.loginTag, queue: plugin().auditQueue(edge, config.dataDir, { batchRows: 100 }) };
 }
 
+const POSTURE_BY_ERROR = { KeyRejectedError: "signed_out", EdgeUnavailableError: "unreachable" };
+
+export function auditPosture(outcome) {
+  if (outcome instanceof Error) return POSTURE_BY_ERROR[outcome.name] ?? null;
+  return outcome.status === "sent" ? "ok" : null;
+}
+
 export function auditDrainer({ queueFor, noteOutcome = () => {}, onError = () => {}, clock = Date.now }) {
   let inFlight = null;
   let held = null;

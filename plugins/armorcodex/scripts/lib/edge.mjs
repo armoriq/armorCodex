@@ -37,17 +37,22 @@ export function appendAudit(config, row) {
   if (edge.kind === "ready") plugin().auditQueue(edge, config.dataDir).append(row);
 }
 
-function rowsAfterOffset(file, offsetFile) {
-  let bytes;
+function readBytes(file) {
   try {
-    bytes = readFileSync(file);
+    return readFileSync(file);
   } catch {
-    return 0;
+    return null;
   }
+}
+
+function rowsAfterOffset(bytes, offsetFile) {
+  if (!bytes) return 0;
   let offset = 0;
-  try {
-    offset = Number.parseInt(readFileSync(offsetFile, "utf8"), 10) || 0;
-  } catch {}
+  if (offsetFile) {
+    try {
+      offset = Number.parseInt(readFileSync(offsetFile, "utf8"), 10) || 0;
+    } catch {}
+  }
   let rows = 0;
   for (let at = bytes.indexOf(0x0a, offset); at !== -1; at = bytes.indexOf(0x0a, at + 1)) rows += 1;
   return rows;
@@ -57,8 +62,9 @@ export function queuedAuditRows(config) {
   const edge = edgeFor(config, { inProcessHook: true });
   if (edge.kind !== "ready") return 0;
   const dir = path.join(config.dataDir, "audit", edge.loginTag);
+  const sealed = readBytes(path.join(dir, "sealed.jsonl"));
   return (
-    rowsAfterOffset(path.join(dir, "sealed.jsonl"), path.join(dir, "sealed.offset")) +
-    rowsAfterOffset(path.join(dir, "current.jsonl"), path.join(dir, "shipped.offset"))
+    rowsAfterOffset(sealed, path.join(dir, "sealed.offset")) +
+    rowsAfterOffset(readBytes(path.join(dir, "current.jsonl")), sealed ? null : path.join(dir, "shipped.offset"))
   );
 }

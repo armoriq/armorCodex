@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { auditDrainer, auditQueueFor } from "../plugins/armorcodex/scripts/lib/audit-drain.mjs";
+import { auditDrainer, auditPosture, auditQueueFor } from "../plugins/armorcodex/scripts/lib/audit-drain.mjs";
 import { appendAudit, queuedAuditRows } from "../plugins/armorcodex/scripts/lib/edge.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
 import { signIn } from "./helpers/login.mjs";
@@ -121,6 +121,39 @@ test("a backend that defers every row gets one request per tick, not a busy loop
   await Promise.all([drainer.tick(), drainer.tick()]);
   assert.equal(auditRequests(standIn).length, 1);
   assert.equal(queuedAuditRows(config), 3);
+});
+
+for (const [name, answer, posture] of [
+  ["a sent batch", { status: 200, body: {} }, "ok"],
+  ["a rejected key", { status: 401, body: { code: "key_rejected" } }, "signed_out"],
+  ["an exhausted quota", { status: 402, body: {} }, null],
+  ["an outdated client", { status: 403, body: { code: "client_outdated" } }, null],
+  ["a gateway that is down", { status: 503, body: {} }, "unreachable"]
+]) {
+  test(`the drain records ${posture ?? "no"} posture for ${name}`, async (t) => {
+    const { standIn, config } = await setup(t);
+    standIn.answer("audit", () => answer);
+    appendAudit(config, { tool: "Bash", status: "success" });
+    const postures = [];
+    const drainer = auditDrainer({
+      queueFor: () => auditQueueFor(config),
+      noteOutcome: (_login, outcome) => postures.push(auditPosture(outcome))
+    });
+    await drainer.tick();
+    assert.equal(postures[0], posture);
+  });
+}
+
+test("the backlog counts rows written after the queue set a full file aside", async (t) => {
+  const { standIn, config } = await setup(t);
+  const detail = "x".repeat(3500);
+  for (let i = 0; i < 2900; i++) appendAudit(config, { tool: "Bash", status: "success", detail });
+  await auditDrainer({ queueFor: () => auditQueueFor(config) }).tick();
+  const sent = auditRequests(standIn).reduce((total, request) => total + request.body.rows.length, 0);
+  standIn.answer("audit", () => ({ status: 500, headers: { "retry-after": "0" }, body: {} }));
+  for (let i = 0; i < 50; i++) appendAudit(config, { tool: "Read", status: "success" });
+  assert.ok(sent > 0 && sent < 2900);
+  assert.equal(queuedAuditRows(config), 2950 - sent);
 });
 
 test("closing the policy server's stdin sends the queued rows once through the SDK transport, then exits", async (t) => {
