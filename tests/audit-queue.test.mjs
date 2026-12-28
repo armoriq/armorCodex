@@ -156,6 +156,23 @@ test("the backlog counts rows written after the queue set a full file aside", as
   assert.equal(queuedAuditRows(config), 2950 - sent);
 });
 
+test("the policy server sends the rows an earlier version left unsent, once, and removes its files", async (t) => {
+  const { standIn, dataDir, env } = await setup(t);
+  const legacy = path.join(dataDir, "audit");
+  fs.mkdirSync(path.join(legacy, "archive"), { recursive: true });
+  const lines = ["Bash", "Read", "apply_patch"].map((tool, i) => `${JSON.stringify({ tool, status: "success", _seq: i })}\n`);
+  fs.writeFileSync(path.join(legacy, "current.jsonl"), lines.join(""));
+  fs.writeFileSync(path.join(legacy, "shipped.offset"), String(Buffer.byteLength(lines[0])));
+  fs.writeFileSync(path.join(legacy, "archive", "2026-12-01-001.jsonl"), lines[0]);
+  const server = start(t, SERVER, env);
+  server.child.stdin.end();
+  assert.equal(await server.exited, 0, server.output().stderr);
+  const sent = auditRequests(standIn).flatMap((request) => request.body.rows);
+  assert.deepEqual(sent.map((row) => row.tool), ["Read", "apply_patch"]);
+  assert.equal(sent.some((row) => "_seq" in row), false);
+  assert.deepEqual(fs.readdirSync(legacy).filter((name) => !fs.statSync(path.join(legacy, name)).isDirectory() || name === "archive"), []);
+});
+
 test("closing the policy server's stdin sends the queued rows once through the SDK transport, then exits", async (t) => {
   const { standIn, config, env } = await setup(t);
   appendAudit(config, { tool: "Bash", status: "blocked" });

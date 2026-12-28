@@ -1,3 +1,5 @@
+import { readFileSync, renameSync, rmSync } from "node:fs";
+import path from "node:path";
 import { edgeFor, plugin } from "./edge.mjs";
 
 const MAX_ROUNDS = 20;
@@ -14,6 +16,37 @@ const POSTURE_BY_ERROR = { KeyRejectedError: "signed_out", EdgeUnavailableError:
 export function auditPosture(outcome) {
   if (outcome instanceof Error) return POSTURE_BY_ERROR[outcome.name] ?? null;
   return outcome.status === "sent" ? "ok" : null;
+}
+
+export function adoptLegacyAudit(login) {
+  const dir = path.join(login.config.dataDir, "audit");
+  const claimed = path.join(dir, `current.jsonl.${process.pid}.adopting`);
+  try {
+    renameSync(path.join(dir, "current.jsonl"), claimed);
+  } catch {
+    return 0;
+  }
+  let offset = 0;
+  try {
+    offset = Number.parseInt(readFileSync(path.join(dir, "shipped.offset"), "utf8"), 10) || 0;
+  } catch {}
+  let adopted = 0;
+  for (const line of readFileSync(claimed).subarray(offset).toString("utf8").split("\n")) {
+    let row;
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!row || typeof row !== "object") continue;
+    const { _seq, ...rest } = row;
+    login.queue.append(rest);
+    adopted += 1;
+  }
+  rmSync(claimed, { force: true });
+  rmSync(path.join(dir, "shipped.offset"), { force: true });
+  rmSync(path.join(dir, "archive"), { recursive: true, force: true });
+  return adopted;
 }
 
 export function auditDrainer({ queueFor, noteOutcome = () => {}, onError = () => {}, clock = Date.now }) {
