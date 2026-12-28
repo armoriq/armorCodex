@@ -57,8 +57,8 @@ export function pruneSessions(runtimeState) {
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-function mergedFields(base, ours, disk) {
-  if (base === undefined || disk === undefined) return ours;
+function mergedFields(base = {}, ours, disk) {
+  if (disk === undefined) return ours;
   const out = { ...disk };
   for (const key of new Set([...Object.keys(base), ...Object.keys(ours)])) {
     if (same(ours[key], base[key])) continue;

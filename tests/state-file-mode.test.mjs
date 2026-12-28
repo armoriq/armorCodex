@@ -83,6 +83,8 @@ test("two copies of runtime.json saved one after the other keep both copies' cha
   upsertSession(first, "a", { lastPrompt: "from the first" });
   first.discoveredTools.push("Read");
   upsertSession(second, "b", { lastPrompt: "from the second" });
+  upsertSession(first, "new", { lastPrompt: "from the first" });
+  upsertSession(second, "new", { startedAt: now });
   delete second.sessions.c;
   await saveRuntimeState(runtimeFile, first);
   await saveRuntimeState(runtimeFile, second);
@@ -90,6 +92,8 @@ test("two copies of runtime.json saved one after the other keep both copies' cha
   assert.equal(saved.sessions.a.lastPrompt, "from the first");
   assert.equal(saved.sessions.b.lastPrompt, "from the second");
   assert.equal(saved.sessions.c, undefined);
+  assert.equal(saved.sessions.new.lastPrompt, "from the first");
+  assert.equal(saved.sessions.new.startedAt, now);
   assert.deepEqual(saved.discoveredTools, ["Read"]);
 });
 
@@ -218,8 +222,10 @@ test("processes incrementing a counter under withFileLock lose no increment", as
   assert.equal(await readFile(counter, "utf8"), "400");
 });
 
-for (const { name, owner, ageSeconds, taken } of [
+for (const { name, owner, ageSeconds, maxHoldMs, taken } of [
   { name: "a lock held by a live process is not taken", owner: () => String(process.ppid), ageSeconds: 0, taken: false },
+  { name: "a long-held lock of a live process is not taken without a hold limit", owner: () => String(process.ppid), ageSeconds: 60, taken: false },
+  { name: "a live process's lock held past the hold limit is taken", owner: () => String(process.ppid), ageSeconds: 60, maxHoldMs: 30_000, taken: true },
   { name: "a lock held by a dead process is taken", owner: async () => String(await deadPid()), ageSeconds: 0, taken: true },
   { name: "an empty lock written just now is not taken", owner: () => "", ageSeconds: 0, taken: false },
   { name: "an empty lock older than a second is taken", owner: () => "", ageSeconds: 60, taken: true }
@@ -229,11 +235,23 @@ for (const { name, owner, ageSeconds, taken } of [
     await writeFile(lock, await owner());
     const past = new Date(Date.now() - ageSeconds * 1000);
     await utimes(lock, past, past);
-    const release = await tryFileLock(lock);
+    const release = await tryFileLock(lock, { maxHoldMs });
     assert.equal(Boolean(release), taken);
     if (taken) assert.equal(await readFile(lock, "utf8"), String(process.pid));
   });
 }
+
+test("a runtime.json lock left by a reused pid does not wedge the next save", async () => {
+  const runtimeFile = path.join(await openDataDir(), "runtime.json");
+  await writeFile(`${runtimeFile}.lock`, String(process.ppid));
+  const past = new Date(Date.now() - 60_000);
+  await utimes(`${runtimeFile}.lock`, past, past);
+  const state = await loadRuntimeState(runtimeFile);
+  upsertSession(state, "s", { lastPrompt: "after the crash" });
+  await saveRuntimeState(runtimeFile, state);
+  assert.equal(JSON.parse(await readFile(runtimeFile, "utf8")).sessions.s.lastPrompt, "after the crash");
+  assert.deepEqual((await readdir(path.dirname(runtimeFile))).sort(), ["runtime.json"]);
+});
 
 test("releasing a lock removes it only while it still holds our pid", async () => {
   const lock = path.join(await openDataDir(), "state.lock");
