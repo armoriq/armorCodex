@@ -196,8 +196,12 @@ Natural-language commands still work for quick edits (applied immediately):
 
 ```bash
 cd plugins/armorcodex
+npm ci --ignore-scripts
+npm run lint
 npm test
 ```
+
+`npm run lint` is the network fence: scripts reach ArmorIQ only through `@armoriq/sdk/plugin`. `scripts/reach-ping.mjs` and `scripts/lib/update-check.mjs` are the only files allowed to call `fetch` (the install ping and the GitHub release check).
 
 ## Repository Structure
 

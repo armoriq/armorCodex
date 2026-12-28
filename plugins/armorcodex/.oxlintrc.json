@@ -1,0 +1,42 @@
+{
+  "categories": {
+    "correctness": "off"
+  },
+  "rules": {
+    "no-restricted-globals": [
+      "error",
+      { "name": "fetch", "message": "ArmorIQ calls go through @armoriq/sdk/plugin (edgeFor in scripts/lib/edge.mjs)." },
+      { "name": "WebSocket", "message": "ArmorIQ calls go through @armoriq/sdk/plugin." },
+      { "name": "EventSource", "message": "ArmorIQ calls go through @armoriq/sdk/plugin." },
+      { "name": "XMLHttpRequest", "message": "ArmorIQ calls go through @armoriq/sdk/plugin." }
+    ],
+    "no-restricted-properties": [
+      "error",
+      { "object": "globalThis", "property": "fetch", "message": "ArmorIQ calls go through @armoriq/sdk/plugin." },
+      { "object": "global", "property": "fetch", "message": "ArmorIQ calls go through @armoriq/sdk/plugin." },
+      { "object": "self", "property": "fetch", "message": "ArmorIQ calls go through @armoriq/sdk/plugin." }
+    ],
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          "http", "https", "http2", "tls", "net", "dgram",
+          "node:http", "node:https", "node:http2", "node:tls", "node:net", "node:dgram",
+          "axios", "undici"
+        ],
+        "patterns": [
+          { "group": ["@armoriq/sdk*/dist", "@armoriq/sdk*/dist/**"], "message": "Import @armoriq/sdk/plugin, not the SDK's dist files." }
+        ]
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["scripts/reach-ping.mjs", "scripts/lib/update-check.mjs"],
+      "rules": {
+        "no-restricted-globals": "off",
+        "no-restricted-properties": "off"
+      }
+    }
+  ]
+}
