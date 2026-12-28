@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,15 @@ import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_unreachable00000000000000000";
+const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
+  "@armoriq/sdk-next/plugin/testing"
+);
+const BUNDLE_ANSWERS = {
+  hang: { hang: true },
+  503: { status: 503 },
+  401: { status: 401, body: { code: "key_rejected" } },
+  ok: { status: 200, body: { orgId: "org-1", agents: [] } }
+};
 
 function startBackend(behavior) {
   const state = { behavior, probes: 0 };
@@ -35,9 +45,12 @@ async function setup(t, behavior) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-unreachable-"));
   const dataDir = path.join(home, "data");
   const backend = await startBackend(behavior);
-  t.after(() => {
+  const proxy = await startStandIn();
+  proxy.answer("policyBundle", () => BUNDLE_ANSWERS[backend.state.behavior]);
+  t.after(async () => {
     backend.server.closeAllConnections();
     backend.server.close();
+    await proxy.close();
     fs.rmSync(home, { recursive: true, force: true });
   });
   signIn(home, { backend: backend.url, apiKey: KEY });
@@ -49,7 +62,7 @@ async function setup(t, behavior) {
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: backend.url,
     ARMORCODEX_IAP_ENDPOINT: backend.url,
-    ARMORCODEX_PROXY_ENDPOINT: backend.url,
+    ARMORCODEX_PROXY_ENDPOINT: proxy.url,
     ARMORIQ_ORG_MODE: "enforce"
   };
   return { home, dataDir, backend, env };

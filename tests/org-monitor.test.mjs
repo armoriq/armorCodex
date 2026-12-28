@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,12 +12,15 @@ import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_orgmonitor000000000000000000";
+const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
+  "@armoriq/sdk-next/plugin/testing"
+);
 
 const BUNDLE = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-bundle-armorcodex.json", import.meta.url), "utf8"));
 const FLOOR_HOLD = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-v2-floor-bash-hold.json", import.meta.url), "utf8"));
 const HOLD_BASH_BUNDLE = { ...BUNDLE, agents: [{ ...BUNDLE.agents[0], policies: [FLOOR_HOLD] }] };
 
-function startBackend(answer, { keyStatus = 200, profileStatus = 200, bundle = null } = {}) {
+function startBackend(answer, { keyStatus = 200, profileStatus = 200 } = {}) {
   const state = { profileHeaders: [], paths: [], profileStatus };
   const server = http.createServer((req, res) => {
     req.resume();
@@ -29,9 +33,7 @@ function startBackend(answer, { keyStatus = 200, profileStatus = 200, bundle = n
           ? [state.profileStatus, { version: 1, policy: null, ...answer }]
           : route === "/iap/validate-key"
             ? [keyStatus, { userId: "user-login" }]
-            : route === "/policy/bundles/current"
-              ? bundle ? [200, bundle] : [404, {}]
-              : [200, { written: 1, failures: [] }];
+            : [200, { written: 1, failures: [] }];
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
@@ -41,13 +43,16 @@ function startBackend(answer, { keyStatus = 200, profileStatus = 200, bundle = n
   );
 }
 
-async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = null, ...backendOptions } = {}) {
+async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = null, bundle = null, ...backendOptions } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-orgmonitor-"));
   const dataDir = path.join(home, "data");
   const backend = await startBackend(answer, backendOptions);
-  t.after(() => {
+  const proxy = await startStandIn();
+  proxy.answer("policyBundle", () => (bundle ? { status: 200, body: bundle } : { status: 404 }));
+  t.after(async () => {
     backend.server.closeAllConnections();
     backend.server.close();
+    await proxy.close();
     fs.rmSync(home, { recursive: true, force: true });
   });
   signIn(home, { backend: backend.url, apiKey: KEY });
@@ -63,7 +68,7 @@ async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = 
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: backend.url,
     ARMORCODEX_IAP_ENDPOINT: backend.url,
-    ARMORCODEX_PROXY_ENDPOINT: backend.url,
+    ARMORCODEX_PROXY_ENDPOINT: proxy.url,
     ARMORCODEX_NO_AUTO_UPDATE: "1",
     ...extraEnv
   };

@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "plugins", "armorcodex", "scripts");
-const PACKAGES = ["@armoriq/sdk", "@armoriq/sdk-next", "zod", "@modelcontextprotocol/sdk"];
+const PACKAGES = ["@armoriq/sdk", "@armoriq/sdk-next", "@armoriq/policy-ir", "zod", "@modelcontextprotocol/sdk"];
 const LOCK = '{"lockfileVersion":3}\n';
 const lockHash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 

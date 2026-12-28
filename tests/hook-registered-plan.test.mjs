@@ -4,8 +4,13 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { normalizeIntentPlan } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
+
+const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
+  "@armoriq/sdk-next/plugin/testing"
+);
 
 function startTokenRecorder() {
   const bodies = [];
@@ -26,6 +31,8 @@ function startTokenRecorder() {
 async function setup() {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "armorcodex-hook-plan-"));
   const recorder = await startTokenRecorder();
+  const proxy = await startStandIn();
+  proxy.answer("policyBundle", () => ({ status: 200, body: { orgId: "org-1", agents: [] } }));
   const config = {
     mode: "enforce",
     dataDir,
@@ -33,7 +40,7 @@ async function setup() {
     runtimeFile: path.join(dataDir, "runtime.json"),
     backendEndpoint: recorder.url,
     iapEndpoint: recorder.url,
-    proxyEndpoint: recorder.url,
+    proxyEndpoint: proxy.url,
     apiKey: "ak_test_hookplan000000000000000000",
     useSdkIntent: true,
     intentEndpoint: "",
@@ -51,7 +58,7 @@ async function setup() {
     debug: false,
     sanitize: { maxChars: 2000, maxDepth: 4, maxKeys: 50, maxItems: 50 }
   };
-  return { config, recorder };
+  return { config, recorder, proxy };
 }
 
 const preToolUse = (config, sessionId) =>
@@ -61,7 +68,7 @@ const preToolUse = (config, sessionId) =>
   );
 
 test("PreToolUse enforces a registered plan without a token and never asks for one", async () => {
-  const { config, recorder } = await setup();
+  const { config, recorder, proxy } = await setup();
   try {
     const plan = normalizeIntentPlan({
       goal: "edit a file and track progress",
@@ -75,11 +82,12 @@ test("PreToolUse enforces a registered plan without a token and never asks for o
     assert.equal(recorder.bodies.length, 0);
   } finally {
     recorder.server.close();
+    await proxy.close();
   }
 });
 
 test("PreToolUse with no registered plan denies without asking for a token", async () => {
-  const { config, recorder } = await setup();
+  const { config, recorder, proxy } = await setup();
   try {
     const output = await preToolUse(config, "s2");
     assert.equal(recorder.bodies.length, 0);
@@ -87,5 +95,6 @@ test("PreToolUse with no registered plan denies without asking for a token", asy
     assert.match(output.hookSpecificOutput.permissionDecisionReason, /register_intent_plan/);
   } finally {
     recorder.server.close();
+    await proxy.close();
   }
 });
