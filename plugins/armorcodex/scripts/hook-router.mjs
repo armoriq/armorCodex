@@ -1,5 +1,5 @@
 import { emitJson } from "./lib/hook-stdout.mjs";
-import { cachedPosture, localOnly } from "./lib/backend-posture.mjs";
+import { KEY_REJECTED, localOnly, postureOf } from "./lib/backend-posture.mjs";
 import { loadConfig } from "./lib/config.mjs";
 import { denyPermissionRequest, denyPreTool } from "./lib/hook-output.mjs";
 import {
@@ -56,8 +56,8 @@ async function main() {
   const event = typeof input.hook_event_name === "string" ? input.hook_event_name : "";
   currentEvent = event;
   debugLog(config, `hook=${event}`);
-  const posture = (await cachedPosture(config))?.state;
-  if (posture === "signed_out") config = localOnly(config);
+  const posture = postureOf(config)?.kind;
+  if (posture === KEY_REJECTED) config = localOnly(config);
   if (MODE_EVENTS.has(event) && config.apiKey && posture !== "unreachable" && !orgModeForced() && !orgModeKnown(config.dataDir)) {
     await refreshOrgMode(config);
     config = loadConfig();

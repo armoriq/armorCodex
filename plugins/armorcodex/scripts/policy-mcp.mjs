@@ -16,9 +16,9 @@ import {
   parsePolicyTextCommand
 } from "./lib/policy.mjs";
 import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-commands.mjs";
-import { adoptLegacyAudit, auditDrainer, auditPosture, auditQueueFor } from "./lib/audit-drain.mjs";
+import { adoptLegacyAudit, auditDrainer, auditQueueFor, noteAuditOutcome } from "./lib/audit-drain.mjs";
 import { revalidateBundle } from "./lib/v2-decision.mjs";
-import { BACKEND_UNREACHABLE, STATUS_COMMAND, backendPosture, recordBackendOutcome } from "./lib/backend-posture.mjs";
+import { KEY_REJECTED, noteOutcome, postureOf } from "./lib/backend-posture.mjs";
 
 const MATCHER_OPERATORS = z
   .object({
@@ -157,11 +157,6 @@ async function issueAndStore(config, pendingPath, request) {
 const AUDIT_DRAIN_MS = 5000;
 const BUNDLE_REVALIDATE_MS = 30_000;
 const SHUTDOWN_DRAIN_MS = 3000;
-
-function noteAuditOutcome({ config }, outcome, started) {
-  const posture = auditPosture(outcome);
-  if (posture) return recordBackendOutcome(config, posture, started);
-}
 
 async function run() {
   const settings = loadSettings();
@@ -346,14 +341,7 @@ async function run() {
         );
       }
 
-      const posture = await backendPosture(config);
-      if (posture === "unreachable") {
-        return toTextResult(
-          `Plan rejected (${BACKEND_UNREACHABLE}): the ArmorIQ backend did not answer, so no token was issued. ` +
-            `Run ${STATUS_COMMAND} for details.`
-        );
-      }
-      if (posture === "signed_out") {
+      if (postureOf(config)?.kind === KEY_REJECTED) {
         await storeLocalPlan(pendingPath, plan);
         return toTextResult(
           `Intent registered: ${plan.steps.length} steps. Plan stored locally (the ArmorIQ backend rejected the stored key, local only mode).`,

@@ -51,7 +51,7 @@ const READ_ONLY = new Set([
 const STATE_NAMES = [
   "policy.json",
   "runtime.json",
-  "backend-posture.json",
+  "posture",
   "bundles",
   "bundle-refusals",
   "policy-pending.json",

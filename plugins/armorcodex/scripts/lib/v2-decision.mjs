@@ -3,7 +3,7 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
 import { isPlainObject, normalizeToolName } from "./common.mjs";
-import { classifyStatus, recordBackendOutcome } from "./backend-posture.mjs";
+import { BACKEND_UNREACHABLE, noteOutcome, postureOf, unreachableReason } from "./backend-posture.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 
@@ -24,15 +24,14 @@ async function revalidate(config, edge, store, agentId, budget) {
     await store.revalidate(agentId, budget);
   } catch (error) {
     const status = statusOf(error);
-    if (status === undefined) await recordBackendOutcome(config, "unreachable");
-    else if (status === 401 || status >= 500) await recordBackendOutcome(config, classifyStatus(status));
     if (NO_BUNDLE_STATUSES.has(status)) {
       const failureAt = store.read(agentId).lastFailureAt;
       await writeJson(refusalFile(config, edge, agentId), { status, failureAt }).catch(() => {});
     }
+    if (!NO_BUNDLE_STATUSES.has(status) || error?.name === "KeyRejectedError") noteOutcome(config, error);
     throw error;
   }
-  await recordBackendOutcome(config, "ok");
+  noteOutcome(config, { status: 200 });
 }
 
 export async function revalidateBundle(config) {
@@ -89,6 +88,9 @@ export async function decideV2(config, toolName, toolArgs, workspace) {
   }
   if (await refusedNow(config, edge, agentId, read)) return null;
   if (read.status === "missing" || store.writesBlocked(read)) {
+    if (postureOf(config)?.kind === "unreachable") {
+      return { verdict: "block", code: BACKEND_UNREACHABLE, reason: unreachableReason(toolName) };
+    }
     return {
       verdict: "block",
       reason: "policy-bundle-unavailable: the ArmorIQ policy bundle could not be loaded"

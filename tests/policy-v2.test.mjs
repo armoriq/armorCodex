@@ -187,7 +187,7 @@ test("a backend error with no cached bundle blocks, and the next hook does not w
   for (let call = 0; call < 2; call++) {
     const decision = await decideV2(cfg, "apply_patch", {});
     assert.equal(decision.verdict, "block");
-    assert.match(decision.reason, /policy-bundle-unavailable/);
+    assert.match(decision.reason, /backend_unreachable/);
   }
   assert.equal(server.requests.length, 1);
 });
@@ -341,7 +341,7 @@ test("a held call without a signed plan is stopped with the way to attach one", 
   const server = await edges(t, bundle, handler);
   const out = await handlePreToolUse(heldBash("s-noplan"), await config(server, { userEmail: "dev@acme.test" }));
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /holds Bash for approval.*register_intent_plan/);
-  assert.equal(calls.filter((c) => c.route !== "/iap/validate-key").length, 0);
+  assert.equal(calls.length, 0);
 });
 
 test("a held call files one approval request, and its retry runs once the workspace approved it", async (t) => {
