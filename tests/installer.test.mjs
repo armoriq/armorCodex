@@ -886,3 +886,55 @@ for (const { name, before, runs = 1, uninstall = false, features } of [
     assert.equal(/ArmorCodex managed block/.test(config), !uninstall, config);
   });
 }
+
+function policyServerEnvNames() {
+  const seen = new Set();
+  const names = new Set();
+  const queue = [
+    new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url),
+    new URL("../plugins/armorcodex/node_modules/@armoriq/sdk/dist/debug.js", import.meta.url)
+  ];
+  while (queue.length) {
+    const file = queue.pop();
+    if (seen.has(file.href)) continue;
+    seen.add(file.href);
+    const source = readFileSync(file, "utf8");
+    for (const [, spec] of source.matchAll(/(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g)) queue.push(new URL(spec, file));
+    for (const [, dotted, quoted] of source.matchAll(/env\.([A-Z][A-Z0-9_]*)|["'`]((?:ARMORIQ|ARMORCODEX)_[A-Z0-9_]+|BACKEND_ENDPOINT)["'`]/g)) {
+      const name = dotted ?? quoted;
+      if (/^(ARMORIQ|ARMORCODEX)_|^BACKEND_ENDPOINT$|^DO_NOT_TRACK$/.test(name)) names.add(name);
+    }
+  }
+  return names;
+}
+
+test("the policy MCP server is allowed every ArmorIQ variable it reads and keeps the user's own env_vars entries across re-installs", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "armorcodex-env-vars-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const binDir = join(root, "bin");
+  const configPath = join(home, ".codex", "config.toml");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  const userEntries = ['"MY_TOKEN"', '{ name = "REMOTE_TOKEN", source = "remote" }'];
+  writeFileSync(configPath, OLD_MANAGED_BLOCK.replace("# <<<", `env_vars = [${userEntries.join(", ")}, "ARMORIQ_ENV"]\n# <<<`));
+  stubTools(binDir);
+  saveCodexLogin(home);
+
+  for (let run = 0; run < 2; run++) {
+    const result = await runInstaller(root, home, binDir);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+  }
+
+  const config = readFileSync(configPath, "utf8");
+  const lines = config.match(/^env_vars = \[(.*)\]$/gm) ?? [];
+  assert.equal(lines.length, 1, config);
+  const entries = lines[0].slice("env_vars = [".length, -1).match(/"[^"]*"|\{[^}]*\}/g);
+  const env = Object.fromEntries([...config.matchAll(/^env = \{(.*)\}$/gm)].flatMap(([, body]) => [...body.matchAll(/(\w+)\s*=/g)].map(([, key]) => [key, true])));
+  const required = [...policyServerEnvNames()].filter((name) => !env[name]).map((name) => `"${name}"`);
+  assert.ok(required.includes('"ARMORIQ_ENV"'));
+  assert.equal(new Set(entries).size, entries.length, config);
+  assert.deepEqual([...entries].sort(), [...new Set([...userEntries, ...required])].sort(), config);
+  const manifest = JSON.parse(readFileSync(new URL("../plugins/armorcodex/.mcp.json", import.meta.url), "utf8"));
+  assert.deepEqual([...manifest.mcpServers["armorcodex-policy"].env_vars].sort(), required.map((name) => JSON.parse(name)).sort());
+});
