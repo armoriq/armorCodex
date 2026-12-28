@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { access, appendFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { closeSync, constants, createReadStream, openSync } from "node:fs";
+import { access, appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -502,7 +504,18 @@ test("a Stop hook hands the turn to a detached shipper that sends the lease and 
     }),
   );
   const h = home(standIn.url);
+  const shipperLog = path.join(h, "data", "obs-ship.log");
+  await mkdir(path.dirname(shipperLog), { recursive: true });
+  execFileSync("mkfifo", [shipperLog]);
+  const logWriter = openSync(shipperLog, constants.O_RDWR);
+  const logReader = createReadStream(null, { fd: openSync(shipperLog, "r"), encoding: "utf8" });
+  let shipperStderr = "";
+  logReader.on("data", (chunk) => (shipperStderr += chunk));
+  const shipperExited = once(logReader, "end").then(() => {
+    throw new Error(`the shipper exited without sending traces: ${shipperStderr}`);
+  });
   t.after(async () => {
+    logReader.destroy();
     await standIn.close();
     await rm(h, { recursive: true, force: true });
   });
@@ -512,7 +525,8 @@ test("a Stop hook hands the turn to a detached shipper that sends the lease and 
 
   assert.equal((await hook({ hook_event_name: "UserPromptSubmit", prompt: "Hello" })).code, 0);
   assert.equal((await hook({ hook_event_name: "Stop" })).code, 0);
-  await shipped;
+  closeSync(logWriter);
+  await Promise.race([shipped, shipperExited]);
 
   const version = JSON.parse(await readFile(new URL("../plugins/armorcodex/package.json", import.meta.url), "utf8")).version;
   const telemetry = standIn.requests.filter((r) => r.route === "telemetryLease" || r.route === "traces");
