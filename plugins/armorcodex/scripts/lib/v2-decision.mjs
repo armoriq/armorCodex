@@ -3,7 +3,7 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
 import { isPlainObject, normalizeToolName } from "./common.mjs";
-import { BACKEND_UNREACHABLE, noteOutcome, postureOf, unreachableReason } from "./backend-posture.mjs";
+import { BACKEND_UNREACHABLE, KEY_REJECTED, noteOutcome, postureOf, unreachableReason } from "./backend-posture.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 
@@ -35,7 +35,7 @@ async function revalidate(config, edge, store, agentId, budget) {
 }
 
 export async function revalidateBundle(config) {
-  if (config.policyV2Enabled === false) return;
+  if (config.policyV2Enabled === false && postureOf(config)?.kind !== KEY_REJECTED) return;
   const edge = edgeFor(config, { inProcessHook: false });
   if (edge.kind !== "ready") return;
   await revalidate(config, edge, plugin().bundleStore(edge, config.dataDir), config.policyAgentId, "background");

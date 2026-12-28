@@ -143,7 +143,7 @@ test("a revalidation by the policy MCP server that reaches ArmorIQ again lifts t
 });
 
 test("a 401 blocks Bash and apply_patch with the login command and sends nothing, for that login only", async (t) => {
-  const { env, home, backend, dataDir, state, bundleFetches } = await setup(t, "401");
+  const { env, home, backend, dataDir, state, bundleFetches, mcpConfig } = await setup(t, "401");
   for (const [tool, input] of [["Bash", { command: "ls" }], ["apply_patch", { input: "*** Begin Patch\n*** End Patch" }]]) {
     const { decision } = await preTool(env, tool, input);
     assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny", tool);
@@ -157,6 +157,14 @@ test("a 401 blocks Bash and apply_patch with the login command and sends nothing
   const { decision } = await preTool(env, "Bash", { command: "ls" });
   assert.doesNotMatch(decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
   assert.equal(bundleFetches(), 2);
+
+  signIn(home, { backend: backend.url, apiKey: KEY });
+  const again = await preTool(env, "Bash", { command: "ls" });
+  assert.match(again.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+  await revalidateBundle({ ...mcpConfig(), policyV2Enabled: false });
+  const lifted = await preTool(env, "Bash", { command: "ls" });
+  assert.doesNotMatch(lifted.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+  assert.equal(bundleFetches(), 3);
 });
 
 test("a client ArmorIQ calls outdated blocks Bash with the update hint", async (t) => {
