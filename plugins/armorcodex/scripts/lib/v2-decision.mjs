@@ -11,7 +11,8 @@ export const VERDICT_RANK = { allow: 0, hold: 1, block: 2 };
 const NO_BUNDLE_STATUSES = new Set([401, 403, 404]);
 const REVIEW_RULE = "mcp_server.review_required";
 
-const refusalFile = (config) => path.join(config.dataDir, "policy-bundle-refused.json");
+const refusalFile = (config, edge, agentId) =>
+  path.join(config.dataDir, "bundle-refusals", edge.loginTag, `${encodeURIComponent(agentId)}.json`);
 
 function statusOf(error) {
   if (error?.name === "KeyRejectedError") return 401;
@@ -27,7 +28,7 @@ async function revalidate(config, edge, store, agentId, budget) {
     else if (status === 401 || status >= 500) await recordBackendOutcome(config, classifyStatus(status));
     if (NO_BUNDLE_STATUSES.has(status)) {
       const failureAt = store.read(agentId).lastFailureAt;
-      await writeJson(refusalFile(config), { tag: edge.loginTag, agentId, status, failureAt }).catch(() => {});
+      await writeJson(refusalFile(config, edge, agentId), { status, failureAt }).catch(() => {});
     }
     throw error;
   }
@@ -42,9 +43,9 @@ export async function revalidateBundle(config) {
 }
 
 async function refusedNow(config, edge, agentId, read) {
-  if (read.lastFailureAt === null || (read.status === "cached" && !read.lastContactFailed)) return false;
-  const refused = await readJson(refusalFile(config), null);
-  return refused?.tag === edge.loginTag && refused.agentId === agentId && refused.failureAt === read.lastFailureAt;
+  if (read.status !== "missing" || read.lastFailureAt === null) return false;
+  const refused = await readJson(refusalFile(config, edge, agentId), null);
+  return refused?.failureAt === read.lastFailureAt;
 }
 
 export function bundlePolicies(agent) {

@@ -53,7 +53,7 @@ const STATE_NAMES = [
   "runtime.json",
   "backend-posture.json",
   "bundles",
-  "policy-bundle-refused.json",
+  "bundle-refusals",
   "policy-pending.json",
   "policy-profiles.json",
   "policy-shadow.jsonl",

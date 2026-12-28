@@ -149,6 +149,12 @@ test("a bundle cached for one login is not used by another", async (t) => {
     server.requests.map((r) => r.headers["x-api-key"]),
     [first.apiKey, second.apiKey]
   );
+
+  const refusing = await edges(t, () => ({ status: 404 }));
+  const a = await config(refusing);
+  const b = { ...a, apiKey: second.apiKey };
+  for (const login of [a, b, a, b]) assert.equal(await decideV2(login, "apply_patch", {}), null);
+  assert.equal(refusing.requests.length, 2);
 });
 
 test("no applicable v2 policy falls back to the local file, also between refetches", async (t) => {
@@ -158,6 +164,20 @@ test("no applicable v2 policy falls back to the local file, also between refetch
     assert.equal(await decideV2(cfg, "apply_patch", {}), null);
     assert.equal(await decideV2(cfg, "apply_patch", {}), null);
     assert.equal(server.requests.length, 1);
+  }
+  for (const status of [403, 404]) {
+    let served = false;
+    const server = await edges(t, (req) => {
+      if (served) return { status, body: {} };
+      served = true;
+      return serveBundle(LIVE)(req);
+    });
+    const cfg = await config(server);
+    assert.equal((await decideV2(cfg, "apply_patch", {})).verdict, "block");
+    await assert.rejects(revalidateBundle(cfg));
+    const decision = await decideV2(cfg, "apply_patch", {});
+    assert.equal(decision?.verdict, "block", `a cached floor still blocks after a ${status}`);
+    assert.equal(decision.policyName, "codex-floor");
   }
 });
 
