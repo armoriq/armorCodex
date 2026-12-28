@@ -9,7 +9,7 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ### Fixed
 - `ARMORCODEX_IAP_ENDPOINT` sets the IAP that mints intent tokens again. After the move to `@armoriq/sdk` 1.1 it was ignored, so tokens were minted by the IAP paired with the backend (production `https://iap.armoriq.ai` by default) instead of the configured one.
-- A bare `PROXY_ENDPOINT` or `IAP_ENDPOINT` without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL` still turns ArmorIQ calls off, but ArmorCodex now says so once on stderr and names the variable to rename, instead of going quiet.
+- A bare `PROXY_ENDPOINT` or `IAP_ENDPOINT` without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL` still stops ArmorCodex from reaching ArmorIQ, so enforce mode denies every tool call and rejects `register_intent_plan` until the variable is unset or renamed. Each hook now prints one stderr line that names the variable to rename, in place of the separate workspace mode and audit row errors that repeated the same cause.
 
 ## [0.3.11] - 2026-12-16
 

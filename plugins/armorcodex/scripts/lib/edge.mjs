@@ -17,7 +17,10 @@ export function keyRejectedError() {
 }
 
 const edges = new Map();
+const reported = new WeakSet();
 let edgeErrorShown = false;
+
+export const edgeErrorReported = (error) => typeof error === "object" && error !== null && reported.has(error);
 
 function createEdge(config, inProcessHook) {
   try {
@@ -33,8 +36,11 @@ function createEdge(config, inProcessHook) {
   } catch (error) {
     if (!edgeErrorShown) {
       edgeErrorShown = true;
-      process.stderr.write(`[armorcodex] ArmorIQ calls are off until this is fixed: ${error?.message ?? error}\n`);
+      process.stderr.write(
+        `[armorcodex] ArmorIQ settings rejected, so enforce mode blocks every tool call until this is fixed: ${error?.message ?? error}\n`
+      );
     }
+    if (typeof error === "object" && error !== null) reported.add(error);
     throw error;
   }
 }
@@ -94,7 +100,7 @@ export async function requestRoute(config, name, budget, { inProcessHook, ...opt
     return { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.data };
   } catch (error) {
     noteOutcome(config, error);
-    return { ok: false, reason: String(error?.message || error) };
+    return { ok: false, reason: String(error?.message || error), reported: edgeErrorReported(error) };
   }
 }
 

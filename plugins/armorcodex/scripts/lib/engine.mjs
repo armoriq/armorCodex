@@ -14,7 +14,7 @@ import {
 } from "./policy.mjs";
 import { handleArmorPolicyCommand, isArmorPolicyCommand } from "./armor-policy-commands.mjs";
 import { fitAuditRow } from "./audit-row.mjs";
-import { appendAudit, queuedAuditRows } from "./edge.mjs";
+import { appendAudit, edgeErrorReported, queuedAuditRows } from "./edge.mjs";
 import {
   formatArmorStatus,
   isStatusCommand,
@@ -765,6 +765,7 @@ async function auditToolCall(input, config, outcome, unknownStep = 0, hold = und
   try {
     appendAudit(config, await buildAuditRow(input, config, outcome, unknownStep, hold, record));
   } catch (error) {
+    if (edgeErrorReported(error)) return;
     process.stderr.write(`[armorcodex] audit row rejected: ${error instanceof Error ? error.message : error}\n`);
   }
 }

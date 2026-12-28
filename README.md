@@ -100,7 +100,7 @@ Core environment variables:
 | `ARMORCODEX_PROXY_ENDPOINT` | paired with the backend | ArmorIQ proxy. `ARMORIQ_PROXY_URL` is used when this is unset |
 | `ARMORCODEX_IAP_ENDPOINT` | paired with the backend | ArmorIQ IAP (CSRG) that mints intent tokens. `ARMORIQ_CSRG_URL` is used when this is unset |
 
-The bare `PROXY_ENDPOINT` and `IAP_ENDPOINT` names are no longer read. Set either one without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL` and ArmorCodex makes no ArmorIQ calls, printing `[armorcodex] ArmorIQ calls are off until this is fixed: IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL ...` on stderr. Rename the variable to fix it.
+The bare `PROXY_ENDPOINT` and `IAP_ENDPOINT` names are no longer read, and setting one is an error. While either is set without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL`, signed-in ArmorCodex cannot reach ArmorIQ: in enforce mode it denies every tool call and rejects `register_intent_plan`, and in monitor mode it allows calls without ArmorIQ policy. Setting `ARMORCODEX_PROXY_ENDPOINT` or `ARMORCODEX_IAP_ENDPOINT` as well does not help. Each hook prints `[armorcodex] ArmorIQ settings rejected, so enforce mode blocks every tool call until this is fixed: IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL ...` once on stderr. Unset the bare name, or rename it, to fix it.
 
 ### Workspace mode
 
