@@ -128,7 +128,7 @@ test("registering a plan settles the session's keeper record", async (t) => {
   const hour = Math.floor(Date.now() / 1000) + 3600;
   const rows = [
     ["no record yet", () => undefined, "pending", "", 0],
-    ["the same plan already pending", (login) => ({ generation: 2, lastActivityAt: 0, login, state: { kind: "pending", plan: PLAN, planHash: "x", attempts: 0, nextAttemptAt: 0 } }), "pending", "x", 0],
+    ["the same plan active and idle past a token lifetime", (login) => ({ ...tokenFor(PLAN, login, hour), lastActivityAt: 0 }), "active", "x", 0],
     ["an active token on another plan", (login) => tokenFor(OTHER_PLAN, login, hour), "pending_reanchor", "", 0],
     ["a revoked session", (login) => ({ generation: 3, lastActivityAt: 0, login, state: { kind: "revoked", at: 1 } }), "pending", "", 0],
     ["a live token from another login", () => tokenFor(OTHER_PLAN, "other-login", hour), "pending", "", 1],
@@ -151,6 +151,8 @@ test("registering a plan settles the session's keeper record", async (t) => {
     const queued = await readFile(path.join(config.dataDir, "revoke-requests.jsonl"), "utf8").catch(() => "");
     const lines = queued.split("\n").filter(Boolean).map((line) => JSON.parse(line));
     assert.deepEqual(lines.map((line) => [line.login, line.token.jwtToken]), revokes ? [["other-login", "jwt-old"]] : [], name);
+    const since = Date.now() - config.validitySeconds * 1000;
+    assert.deepEqual(await runtimeSessionStore(config, login).activeSessions(since), ["s4"], name);
   }
 });
 

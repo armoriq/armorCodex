@@ -66,11 +66,15 @@ export function runtimeSessionStore(config, login) {
   };
 }
 
+const settledOn = (current, plan, login) =>
+  current?.login === login &&
+  SETTLED.has(current.state?.kind) &&
+  plugin().planHashOf(current.state.plan) === plugin().planHashOf(plan);
+
 function keeperFor(current, plan, login, policyHash) {
   const kept = current?.login === login ? current : undefined;
   const state = kept?.state;
   const planHash = plugin().planHashOf(plan);
-  if (SETTLED.has(state?.kind) && plugin().planHashOf(state.plan) === planHash) return current;
   const record = { ...kept, generation: (current?.generation ?? 0) + 1, lastActivityAt: Date.now(), login };
   if (state?.kind === "active" || state?.kind === "pending_reanchor") {
     return { ...record, state: plugin().toPendingReanchor(state, plan) };
@@ -94,9 +98,14 @@ export async function recordPlan(config, sessionId, plan, { login, policyHash })
   await updateRuntimeLocked(config.runtimeFile, async (state) => {
     const session = state.sessions[sessionId] ?? {};
     const current = session.keeper;
+    if (login && settledOn(current, plan, login)) {
+      kind = current.state.kind;
+      const keeper = { ...current, lastActivityAt: Date.now() };
+      state.sessions[sessionId] = { ...session, updatedAt: nowEpochSeconds(), keeper };
+      return;
+    }
     const keeper = login ? keeperFor(current, plan, login, policyHash) : undefined;
     kind = keeper?.state.kind ?? null;
-    if (keeper && keeper === current) return;
     if (current && current.login !== login && unexpired(current.state)) {
       await queueRevoke(config, current.state.token, current.login);
     }
