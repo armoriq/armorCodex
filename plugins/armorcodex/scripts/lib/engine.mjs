@@ -357,7 +357,7 @@ export async function handleSessionStart(input, config, updateOptions = {}) {
   debugLog(config, `session started: ${sessionId}, mode=${config.mode}`);
 
   await refreshOrgMode(config);
-  if (config.apiKey && orgMonitorFor(config.dataDir)) {
+  if (config.apiKey && orgMonitorFor(config)) {
     await autoUpdate(config, updateOptions);
     return null;
   }
@@ -369,7 +369,7 @@ export async function handleSessionStart(input, config, updateOptions = {}) {
   const { unreadable } = config.policyFile ? await loadPolicyState(config.policyFile) : {};
   const posture = postureOf(config)?.kind ?? null;
   const modeUnconfirmed =
-    Boolean(config.apiKey) && posture !== KEY_REJECTED && !orgModeForced() && !orgModeKnown(config.dataDir);
+    Boolean(config.apiKey) && posture !== KEY_REJECTED && !orgModeForced() && !orgModeKnown(config);
   const banner = sessionBanner(config, { unreadable, posture, modeUnconfirmed });
   return withSystemMessage(
     addPromptContext(banner, "SessionStart"),

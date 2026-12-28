@@ -1,7 +1,6 @@
-import { statSync, utimesSync } from "node:fs";
-import path from "node:path";
 import { normalizeToolName } from "./common.mjs";
-import { edgeFor, keyRejectedError, plugin } from "./edge.mjs";
+import { loginTagOf, plugin } from "./edge.mjs";
+export { noteOutcome, postureRecordedAt } from "./edge.mjs";
 import { loginCommand } from "./reach.mjs";
 import { leaveOrgMonitor } from "./org-mode.mjs";
 
@@ -28,49 +27,9 @@ export function toolCapability(toolName) {
   return "other";
 }
 
-function loginTagOf(config) {
-  if (!config.apiKey || !config.backendEndpoint) return null;
-  try {
-    const edge = edgeFor(config, { inProcessHook: true });
-    return edge.kind === "ready" ? edge.loginTag : null;
-  } catch {
-    return null;
-  }
-}
-
 export function postureOf(config) {
   const tag = loginTagOf(config);
   return tag ? plugin().readPosture(config.dataDir, tag) : null;
-}
-
-const postureFile = (config, tag) => path.join(config.dataDir, "posture", `${tag}.json`);
-
-function recordedAt(file) {
-  try {
-    return statSync(file).mtimeMs;
-  } catch {
-    return null;
-  }
-}
-
-export function postureRecordedAt(config) {
-  const tag = loginTagOf(config);
-  return tag ? recordedAt(postureFile(config, tag)) : null;
-}
-
-export function noteOutcome(config, outcome, startedAt = Date.now()) {
-  const tag = loginTagOf(config);
-  if (!tag) return;
-  const file = postureFile(config, tag);
-  try {
-    const before = recordedAt(file);
-    if (before !== null && before > startedAt && before <= Date.now()) return;
-    const status = outcome?.status ?? outcome?.response?.status;
-    plugin().notePosture(config.dataDir, tag, status === 401 ? keyRejectedError() : outcome);
-    if (recordedAt(file) !== before) utimesSync(file, startedAt / 1000, startedAt / 1000);
-  } catch (error) {
-    process.stderr.write(`[armorcodex] backend posture not saved: ${error?.message ?? error}\n`);
-  }
 }
 
 export function localOnly(config) {

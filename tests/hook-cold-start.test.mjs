@@ -28,7 +28,12 @@ async function runCold(payload, { signedIn }) {
   const env = { PATH: process.env.PATH, HOME: dataDir, ARMORCODEX_DATA_DIR: dataDir };
   if (signedIn) {
     signIn(dataDir, { backend: BACKEND, apiKey: "ak_test_coldstart0000000000000000000" });
-    Object.assign(env, { BACKEND_ENDPOINT: BACKEND, ARMORCODEX_IAP_ENDPOINT: BACKEND, ARMORCODEX_PROXY_ENDPOINT: BACKEND });
+    Object.assign(env, {
+      BACKEND_ENDPOINT: BACKEND,
+      ARMORCODEX_IAP_ENDPOINT: BACKEND,
+      ARMORCODEX_PROXY_ENDPOINT: BACKEND,
+      ARMORIQ_ORG_MODE: "enforce"
+    });
   } else {
     env.ARMORIQ_API_KEY = "";
   }
@@ -48,7 +53,7 @@ for (const payload of PAYLOADS) {
 }
 
 // UserPromptSubmit needs the SDK client when signed in, by design.
-test("PreToolUse signed in loads neither the SDK root nor axios", () => runCold(PAYLOADS[0], { signedIn: true }));
+test("PreToolUse signed in, with the workspace mode known, loads neither the SDK root nor axios", () => runCold(PAYLOADS[0], { signedIn: true }));
 
 test("PostToolUse signed in writes its audit row without the SDK root or axios", async () => {
   const dataDir = await runCold(PAYLOADS[1], { signedIn: true });

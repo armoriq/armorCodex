@@ -60,7 +60,7 @@ async function main() {
   if (event === "PreToolUse") await recheckRejectedKey(config);
   const posture = postureOf(config)?.kind;
   if (posture === KEY_REJECTED) config = localOnly(config);
-  if (MODE_EVENTS.has(event) && config.apiKey && posture !== "unreachable" && !orgModeForced() && !orgModeKnown(config.dataDir)) {
+  if (MODE_EVENTS.has(event) && config.apiKey && posture !== "unreachable" && !orgModeForced() && !orgModeKnown(config)) {
     await refreshOrgMode(config);
     config = loadConfig();
   }

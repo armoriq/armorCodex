@@ -99,7 +99,7 @@ Core environment variables:
 
 ### Workspace mode
 
-Signed in, ArmorCodex follows the mode your workspace picks under **Tool calls in the chat** on the Monitor page of ArmorIQ Tools. It reads the mode at session start, keeps it in `org-mode.json` in the data directory, and applies it from that session on. When ArmorIQ does not answer, the last mode it confirmed stays in force. Until ArmorIQ has confirmed a mode at least once, ArmorCodex runs as Block and says so in the session banner. If ArmorIQ rejects the stored key, Bash, apply_patch and MCP calls are blocked until you sign in again.
+Signed in, ArmorCodex follows the mode your workspace picks under **Tool calls in the chat** on the Monitor page of ArmorIQ Tools. It reads the mode at session start, keeps it in `org-mode.json` in the data directory, and applies it from that session on. When ArmorIQ does not answer, the last mode it confirmed stays in force. The saved mode belongs to the login that read it: after you sign in with another key or to another backend, ArmorCodex reads the mode again before it applies one. Until ArmorIQ has confirmed a mode for the current login, ArmorCodex runs as Block and says so in the session banner. If ArmorIQ rejects the stored key, Bash, apply_patch and MCP calls are blocked until you sign in again.
 
 | Mode | A call your policy or plan check would stop | What Codex shows |
 |---|---|---|

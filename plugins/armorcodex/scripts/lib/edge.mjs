@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync, utimesSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { CLIENT } from "./client-identity.mjs";
@@ -35,6 +35,59 @@ export function edgeFor(config, { inProcessHook }) {
     );
   }
   return edges.get(key);
+}
+
+export function loginTagOf(config) {
+  if (!config.apiKey || !config.backendEndpoint) return null;
+  try {
+    const edge = edgeFor(config, { inProcessHook: true });
+    return edge.kind === "ready" ? edge.loginTag : null;
+  } catch {
+    return null;
+  }
+}
+
+const postureFile = (config, tag) => path.join(config.dataDir, "posture", `${tag}.json`);
+
+function recordedAt(file) {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+export function postureRecordedAt(config) {
+  const tag = loginTagOf(config);
+  return tag ? recordedAt(postureFile(config, tag)) : null;
+}
+
+export function noteOutcome(config, outcome, startedAt = Date.now()) {
+  const tag = loginTagOf(config);
+  if (!tag) return;
+  const file = postureFile(config, tag);
+  try {
+    const before = recordedAt(file);
+    if (before !== null && before > startedAt && before <= Date.now()) return;
+    const status = outcome?.status ?? outcome?.response?.status;
+    plugin().notePosture(config.dataDir, tag, status === 401 ? keyRejectedError() : outcome);
+    if (recordedAt(file) !== before) utimesSync(file, startedAt / 1000, startedAt / 1000);
+  } catch (error) {
+    process.stderr.write(`[armorcodex] backend posture not saved: ${error?.message ?? error}\n`);
+  }
+}
+
+export async function requestRoute(config, name, budget, { inProcessHook, ...opts }) {
+  try {
+    const edge = edgeFor(config, { inProcessHook });
+    if (edge.kind !== "ready") return { ok: false, reason: "not signed in to ArmorIQ" };
+    const res = await edge.request(plugin().ROUTES[name], budget, { passRefusals: true, ...opts });
+    noteOutcome(config, res);
+    return { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.data };
+  } catch (error) {
+    noteOutcome(config, error);
+    return { ok: false, reason: String(error?.message || error) };
+  }
 }
 
 export function appendAudit(config, row) {

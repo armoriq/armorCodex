@@ -132,7 +132,7 @@ export function withLogin(settings, env = process.env) {
     ...login?.profile,
   };
   const tracing = !settings.observabilityDisabled && Boolean(apiKey);
-  const orgMonitor = Boolean(apiKey) && orgMonitorFor(settings.dataDir, env);
+  const orgMonitor = Boolean(apiKey) && orgMonitorFor({ ...settings, apiKey }, env);
   return {
     ...settings,
     ...(orgMonitor && {
@@ -147,7 +147,7 @@ export function withLogin(settings, env = process.env) {
       }
     }),
     orgMonitor,
-    orgMonitorNotices: orgMonitor && orgMonitorNoticesFor(settings.dataDir, env),
+    orgMonitorNotices: orgMonitor && orgMonitorNoticesFor({ ...settings, apiKey }, env),
     apiKey,
     orgId,
     userId,
