@@ -28,8 +28,8 @@ function logSize(logPath) {
   }
 }
 
-function spawnDetached(config, args) {
-  const logPath = path.join(config.dataDir, "usage-sync.log");
+export function spawnDetached(config, args, logName = "usage-sync.log") {
+  const logPath = path.join(config.dataDir, logName);
   const logFd = openPrivateSync(logPath, logSize(logPath) > LOG_MAX_BYTES ? "w" : "a");
   try {
     const child = spawn(process.execPath, args, {
@@ -38,7 +38,7 @@ function spawnDetached(config, args) {
       cwd: config.dataDir,
     });
     child.once("error", (err) => {
-      process.stderr.write(`[armorcodex] usage sync failed to start: ${err?.message ?? err}\n`);
+      process.stderr.write(`[armorcodex] ${path.basename(args[0])} failed to start: ${err?.message ?? err}\n`);
     });
     child.unref();
   } finally {

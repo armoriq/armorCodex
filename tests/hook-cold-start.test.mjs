@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -16,7 +18,7 @@ const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.js
 );
 
 const REPORT_SDK_ROOT = `data:text/javascript,${encodeURIComponent(
-  'import Module from "node:module";process.on("exit",()=>{for(const k of Object.keys(Module._cache))if(/@armoriq\\/sdk(-next)?\\/dist\\/index\\.js$|\\/node_modules\\/axios\\//.test(k))process.stderr.write("loaded "+k+"\\n")});'
+  'import Module from "node:module";process.on("exit",()=>{for(const k of Object.keys(Module._cache))if(/@armoriq\\/sdk(-next)?\\/dist\\/index\\.js$|\\/node_modules\\/(axios|@opentelemetry)\\//.test(k))process.stderr.write("loaded "+k+"\\n")});'
 )}`;
 
 const PAYLOADS = [
@@ -39,8 +41,9 @@ async function runHook(env, payload, args = []) {
   return stderr;
 }
 
-async function runCold(payload, { signedIn, modeKnown = false }) {
+async function runCold(payload, { signedIn, modeKnown = false, before }) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "armorcodex-cold-"));
+  before?.(dataDir);
   const env = { PATH: process.env.PATH, HOME: dataDir, ARMORCODEX_DATA_DIR: dataDir };
   if (signedIn) {
     const standIn = modeKnown ? await startStandIn() : null;
@@ -75,4 +78,11 @@ test("PreToolUse signed in, with the workspace mode known, loads neither the SDK
 test("PostToolUse signed in writes its audit row without the SDK root or axios", async () => {
   const dataDir = await runCold(PAYLOADS[1], { signedIn: true });
   assert.equal(queuedRows(dataDir).length, 1);
+});
+
+test("Stop signed in hands the turn to the shipper without the SDK root, axios or OpenTelemetry", async () => {
+  const turnLog = (dataDir) => path.join(dataDir, `obs-turn.${createHash("sha256").update("s-cold").digest("hex")}.ndjson`);
+  const before = (dataDir) => writeFileSync(turnLog(dataDir), `${JSON.stringify({ recordType: "meta", at: Date.now(), attributes: {} })}\n`);
+  const dataDir = await runCold({ hook_event_name: "Stop", session_id: "s-cold" }, { signedIn: true, before });
+  assert.equal(existsSync(turnLog(dataDir)), false);
 });
