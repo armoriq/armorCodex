@@ -101,10 +101,16 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     if (ageFirst) await overdue(ctx);
     await keepSessions(ctx.config);
     assert.equal(ctx.standIn.requests.filter((request) => request.route === "reanchor").length, 1);
-    if (!ageFirst) await overdue(ctx);
+    if (ageFirst) return;
+    await overdue(ctx);
+    assert.match(await reason(ctx), notMoved);
+    assert.equal(await recordPlan(ctx.config, "s1", THIRD_PLAN, { login: ctx.login, policyHash: "" }), "pending_reanchor");
+    assert.match(await reason(ctx), notMoved);
+    assert.equal(await recordPlan(ctx.config, "s1", PLAN, { login: ctx.login, policyHash: "" }), "pending_reanchor");
   };
   const reason = async ({ config }) => (await preToolUse(config, "s1"))?.hookSpecificOutput?.permissionDecisionReason ?? null;
   const notIssued = /has not issued this session's token within 60 s/;
+  const notMoved = /has not moved this session's token to the new plan within 60 s/;
   const replanned = async (ctx) => {
     const register = (plan) => recordPlan(ctx.config, "s1", plan, { login: ctx.login, policyHash: "" });
     ctx.standIn.answer("mint", () => ({ status: 503 }));
@@ -134,7 +140,7 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 400/],
     ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1, /Backend: rejected the stored key \(401\)/],
     ["a 403 with no reason", minted({ status: 403, body: { message: "policy forbids" } }), "pending", null, 1, /Backend: unreachable/],
-    ["a re-anchor that fails past the deadline", reanchorFails({ status: 503 }), "pending_reanchor", /has not moved this session's token to the new plan within 60 s/, 1, /Intent token: ArmorIQ has not moved/],
+    ["a re-anchor that fails past the deadline", reanchorFails({ status: 503 }), "pending_reanchor", notMoved, 1, /Intent token: ArmorIQ has not moved/],
     ["a re-anchor refused past the deadline", reanchorFails({ status: 400, body: { reason: "plan_rejected" } }, true), "pending", notIssued, 1, /Intent token: ArmorIQ has not issued/],
     ["new plans while the mint is down, then a token", replanned, "pending_reanchor", null, 2, ok],
     ["a new plan after a refusal past the deadline", replannedAfterRefusal, "pending", notIssued, 1, /Intent token: ArmorIQ has not issued/],
