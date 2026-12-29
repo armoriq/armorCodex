@@ -29,7 +29,7 @@ ArmorCodex never captures or transmits the following from a customer machine:
 - **Restricted data types** — PCI cardholder data, PHI, government IDs, biometric identifiers. The data classifier in `scripts/lib/policy.mjs` detects and refuses to forward payloads matching these classes.
 - **End-user prompts in full** — only the first line of the user's prompt is recorded (as plan context). Full prompts stay local.
 
-For the complete list of fields captured per audit row, see `plugins/armorcodex/scripts/lib/audit-wal.mjs:auditRowSchema`.
+For the complete list of fields captured per audit row, see `buildAuditRow` in `plugins/armorcodex/scripts/lib/engine.mjs`.
 
 ## Retention windows in detail
 

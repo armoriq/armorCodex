@@ -16,7 +16,7 @@ import {
   parsePolicyTextCommand
 } from "./lib/policy.mjs";
 import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-commands.mjs";
-import { auditDrainer, auditPosture, auditQueueFor } from "./lib/audit-drain.mjs";
+import { adoptLegacyAudit, auditDrainer, auditPosture, auditQueueFor } from "./lib/audit-drain.mjs";
 import { BACKEND_UNREACHABLE, STATUS_COMMAND, backendPosture, recordBackendOutcome } from "./lib/backend-posture.mjs";
 
 const MATCHER_OPERATORS = z
@@ -381,6 +381,14 @@ async function run() {
       return toTextResult(`Intent registered: ${plan.steps.length} steps. ArmorIQ token issued.`, summary);
     }
   );
+
+  try {
+    const login = auditQueueFor(currentConfig());
+    const adopted = login ? adoptLegacyAudit(login) : 0;
+    if (adopted) process.stderr.write(`[armorcodex-policy] queued ${adopted} audit rows left by an earlier version\n`);
+  } catch (err) {
+    process.stderr.write(`[armorcodex-policy] earlier audit rows: ${err instanceof Error ? err.message : err}\n`);
+  }
 
   const drainer = auditDrainer({
     queueFor: () => auditQueueFor(currentConfig()),
