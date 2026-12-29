@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "plugins", "armorcodex", "scripts");
-const PACKAGES = ["@armoriq/sdk", "@armoriq/sdk-next", "@armoriq/policy-ir", "zod", "@modelcontextprotocol/sdk"];
+const PACKAGES = ["@armoriq/sdk", "@armoriq/policy-ir", "zod", "@modelcontextprotocol/sdk"];
 const LOCK = '{"lockfileVersion":3}\n';
 const lockHash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
@@ -41,7 +41,7 @@ test("bootstrap reinstalls when the lockfile or a dependency changed under the s
   for (const [name, setup, reinstalls] of [
     ["marker matches version and lockfile", { marker: current }, false],
     ["marker from before the lockfile hash", { marker: "9.9.9" }, true],
-    ["sdk-next missing", { marker: current, packages: PACKAGES.filter((p) => p !== "@armoriq/sdk-next") }, true],
+    ["sdk missing", { marker: current, packages: PACKAGES.filter((p) => p !== "@armoriq/sdk") }, true],
   ]) {
     await t.test(name, (tt) => {
       const { dir, root, bin } = pluginRoot(tt, setup);

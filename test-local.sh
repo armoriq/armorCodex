@@ -26,7 +26,7 @@ codex_hooks = true
 [mcp_servers.armorcodex-policy]
 command = "node"
 args = ["$BOOTSTRAP", "mcp"]
-env = { ARMORIQ_ENV = "local", ARMORCODEX_USE_SDK_INTENT = "true", ARMORCODEX_BACKEND_ENDPOINT = "http://127.0.0.1:3000", ARMORCODEX_PROXY_ENDPOINT = "http://127.0.0.1:3001", ARMORCODEX_IAP_ENDPOINT = "http://127.0.0.1:8080", CSRG_ENDPOINT = "http://127.0.0.1:8080", ARMORCODEX_DEBUG = "true" }
+env = { ARMORIQ_ENV = "local", ARMORCODEX_USE_SDK_INTENT = "true", ARMORCODEX_BACKEND_ENDPOINT = "http://127.0.0.1:3000", ARMORCODEX_PROXY_ENDPOINT = "http://127.0.0.1:3001", ARMORCODEX_DEBUG = "true" }
 $MARK_END
 EOF
 
@@ -37,14 +37,14 @@ cat > "$HOOKS" <<EOF
       {
         "matcher": "startup|resume",
         "hooks": [
-          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_IAP_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 CSRG_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Starting ArmorCodex (local)" }
+          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Starting ArmorCodex (local)" }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_IAP_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 CSRG_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Loading ArmorCodex intent policy (local)" }
+          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Loading ArmorCodex intent policy (local)" }
         ]
       }
     ],
@@ -52,7 +52,7 @@ cat > "$HOOKS" <<EOF
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_IAP_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 CSRG_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Checking ArmorCodex policy (local)" }
+          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Checking ArmorCodex policy (local)" }
         ]
       }
     ],
@@ -60,7 +60,7 @@ cat > "$HOOKS" <<EOF
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_IAP_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 CSRG_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Checking ArmorCodex approval policy (local)" }
+          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Checking ArmorCodex approval policy (local)" }
         ]
       }
     ],
@@ -68,7 +68,7 @@ cat > "$HOOKS" <<EOF
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_IAP_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 CSRG_ENDPOINT=http://127.0.0.1:8080 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Auditing ArmorCodex command (local)" }
+          { "type": "command", "command": "ARMORIQ_ENV=local ARMORCODEX_BACKEND_ENDPOINT=http://127.0.0.1:3000 ARMORCODEX_PROXY_ENDPOINT=http://127.0.0.1:3001 ARMORCODEX_DEBUG=true node $BOOTSTRAP router", "statusMessage": "Auditing ArmorCodex command (local)" }
         ]
       }
     ]

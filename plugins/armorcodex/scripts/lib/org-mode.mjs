@@ -41,7 +41,7 @@ export async function refreshOrgMode(config) {
   if (!config.apiKey) return;
   const res = await requestRoute(config, "profilesActive", "hook", { inProcessHook: true });
   if (!res.ok) {
-    if (res.reason) modeNotRead(res.reason);
+    if (res.reason && !res.reported) modeNotRead(res.reason);
     return;
   }
   const mode = res.data?.enforcementMode;

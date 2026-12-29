@@ -7,33 +7,47 @@ const require = createRequire(import.meta.url);
 let pluginModule;
 
 export function plugin() {
-  pluginModule ??= require("@armoriq/sdk-next/plugin");
+  pluginModule ??= require("@armoriq/sdk/plugin");
   return pluginModule;
 }
 
 export function keyRejectedError() {
-  const exceptions = path.join(path.dirname(require.resolve("@armoriq/sdk-next/plugin")), "..", "exceptions.js");
+  const exceptions = path.join(path.dirname(require.resolve("@armoriq/sdk/plugin")), "..", "exceptions.js");
   return new (require(exceptions).KeyRejectedError)();
 }
 
 const edges = new Map();
+const reported = new WeakSet();
+let edgeErrorShown = false;
+
+export const edgeErrorReported = (error) => typeof error === "object" && error !== null && reported.has(error);
+
+function createEdge(config, inProcessHook) {
+  try {
+    return plugin().createPluginEdge({
+      loginOrigin: config.backendEndpoint,
+      apiKey: config.apiKey || null,
+      client: CLIENT,
+      monitorAware: true,
+      inProcessHook,
+      ...(config.proxyEndpoint ? { proxyEndpoint: config.proxyEndpoint } : {}),
+      ...(config.csrgEndpoint ? { csrgEndpoint: config.csrgEndpoint } : {})
+    });
+  } catch (error) {
+    if (!edgeErrorShown) {
+      edgeErrorShown = true;
+      process.stderr.write(
+        `[armorcodex] ArmorIQ settings rejected, so enforce mode blocks every tool call until this is fixed: ${error?.message ?? error}\n`
+      );
+    }
+    if (typeof error === "object" && error !== null) reported.add(error);
+    throw error;
+  }
+}
 
 export function edgeFor(config, { inProcessHook }) {
-  const key = JSON.stringify([config.backendEndpoint, config.apiKey, inProcessHook]);
-  if (!edges.has(key)) {
-    edges.set(
-      key,
-      plugin().createPluginEdge({
-        loginOrigin: config.backendEndpoint,
-        apiKey: config.apiKey || null,
-        client: CLIENT,
-        monitorAware: true,
-        inProcessHook,
-        ...(config.proxyEndpoint ? { proxyEndpoint: config.proxyEndpoint } : {}),
-        ...(config.iapEndpoint ? { csrgEndpoint: config.iapEndpoint } : {})
-      })
-    );
-  }
+  const key = JSON.stringify([config.backendEndpoint, config.proxyEndpoint, config.csrgEndpoint, config.apiKey, inProcessHook]);
+  if (!edges.has(key)) edges.set(key, createEdge(config, inProcessHook));
   return edges.get(key);
 }
 
@@ -86,7 +100,7 @@ export async function requestRoute(config, name, budget, { inProcessHook, ...opt
     return { ok: res.status >= 200 && res.status < 300, status: res.status, data: res.data };
   } catch (error) {
     noteOutcome(config, error);
-    return { ok: false, reason: String(error?.message || error) };
+    return { ok: false, reason: String(error?.message || error), reported: edgeErrorReported(error) };
   }
 }
 

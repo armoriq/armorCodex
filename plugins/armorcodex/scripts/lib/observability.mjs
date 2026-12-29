@@ -269,7 +269,7 @@ export async function shipTurn(config, { sessionId, claim, stoppedAt, transcript
   const claimedPath = shippingPath(config, sessionId, claim);
   const { meta, spans } = parseTurnLog(await readNdjsonLines(claimedPath));
 
-  const { ArmorIQTelemetryRuntime, OtelSession, VERSION } = require("@armoriq/sdk-next");
+  const { ArmorIQTelemetryRuntime, OtelSession, VERSION } = require("@armoriq/sdk");
   const runtime = new ArmorIQTelemetryRuntime({
     backendEndpoint: config.observabilityEndpoint,
     proxyEndpoint: proxyFor(config),

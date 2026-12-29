@@ -15,8 +15,8 @@ import { claimTurn, observeHook, shipTurn } from "../plugins/armorcodex/scripts/
 import { ROUTER, env, home, run } from "./helpers/live-usage.mjs";
 
 const requireSdk = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
-const { OtelSession } = requireSdk("@armoriq/sdk-next");
-const { startStandIn } = requireSdk("@armoriq/sdk-next/plugin/testing");
+const { OtelSession } = requireSdk("@armoriq/sdk");
+const { startStandIn } = requireSdk("@armoriq/sdk/plugin/testing");
 
 function protoFields(buf) {
   const fields = [];

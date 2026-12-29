@@ -23,7 +23,6 @@ function buildConfig(tmpDir, overrides = {}) {
     policyFile: path.join(tmpDir, "policy.json"),
     runtimeFile: path.join(tmpDir, "runtime.json"),
     backendEndpoint: "http://127.0.0.1:3000",
-    iapEndpoint: "http://127.0.0.1:8000",
     proxyEndpoint: "http://127.0.0.1:3001",
     apiKey: "",
     useSdkIntent: false,

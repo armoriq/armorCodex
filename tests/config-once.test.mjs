@@ -8,10 +8,9 @@ import { fileURLToPath } from "node:url";
 import { signIn } from "./helpers/login.mjs";
 
 const requirePlugin = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
-const build = requirePlugin("@armoriq/sdk/dist/_build_env.js");
 const { Client } = requirePlugin("@modelcontextprotocol/sdk/client/index.js");
 const { StdioClientTransport } = requirePlugin("@modelcontextprotocol/sdk/client/stdio.js");
-const DEFAULT_BACKEND = build.ENDPOINTS[build.ARMORIQ_ENV].backend;
+const DEFAULT_BACKEND = "https://api.armoriq.ai";
 const KEY = "ak_test_configonce000000000000000";
 const SERVER = fileURLToPath(new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url));
 const SANDBOX = fileURLToPath(new URL("./helpers/mcp-sandbox.mjs", import.meta.url));

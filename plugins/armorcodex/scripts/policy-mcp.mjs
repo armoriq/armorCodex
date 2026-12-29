@@ -15,6 +15,7 @@ import {
 import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-commands.mjs";
 import { adoptLegacyAudit, auditDrainer, auditQueueFor, noteAuditOutcome } from "./lib/audit-drain.mjs";
 import { revalidateBundle } from "./lib/v2-decision.mjs";
+import { edgeErrorReported } from "./lib/edge.mjs";
 import { KEY_REJECTED, noteOutcome, postureOf } from "./lib/backend-posture.mjs";
 import { PENDING_DEADLINE_MS, keepSessions, keeperLogin, recordPlan } from "./lib/session-store.mjs";
 
@@ -315,29 +316,29 @@ async function run() {
     }
   );
 
+  const logFailure = (what, err) => {
+    if (!edgeErrorReported(err)) process.stderr.write(`[armorcodex-policy] ${what}: ${err instanceof Error ? err.message : err}\n`);
+  };
+
   try {
     const login = auditQueueFor(currentConfig());
     const adopted = login ? adoptLegacyAudit(login) : 0;
     if (adopted) process.stderr.write(`[armorcodex-policy] queued ${adopted} audit rows left by an earlier version\n`);
   } catch (err) {
-    process.stderr.write(`[armorcodex-policy] earlier audit rows: ${err instanceof Error ? err.message : err}\n`);
+    logFailure("earlier audit rows", err);
   }
 
   const drainer = auditDrainer({
     queueFor: () => auditQueueFor(currentConfig()),
     noteOutcome: noteAuditOutcome,
-    onError: (err) => {
-      process.stderr.write(`[armorcodex-policy] audit drain: ${err instanceof Error ? err.message : err}\n`);
-    }
+    onError: (err) => logFailure("audit drain", err)
   });
   setInterval(drainer.tick, AUDIT_DRAIN_MS).unref();
 
   let bundleRun = null;
   const revalidateBundles = () =>
     (bundleRun ??= revalidateBundle(currentConfig())
-      .catch((err) => {
-        process.stderr.write(`[armorcodex-policy] policy bundle: ${err instanceof Error ? err.message : err}\n`);
-      })
+      .catch((err) => logFailure("policy bundle", err))
       .finally(() => {
         bundleRun = null;
       }));
