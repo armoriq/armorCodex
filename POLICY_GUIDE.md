@@ -167,7 +167,7 @@ Before this release the file held `{ "rules": [...] }`, decided by the first mat
 
 ## Organization policies (policy v2)
 
-When you are signed in, ArmorCodex also enforces the v2 policies your organization publishes in the ArmorIQ console for Codex (`armorcodex`), including workspace-wide ones. It fetches `GET /policy/bundles/current?agent=armorcodex`, keeps the bundle on disk, revalidates it with its ETag at most every 60 seconds, and decides each call locally with the same evaluator the backend uses. An edit in the console therefore reaches Codex within about a minute.
+When you are signed in, ArmorCodex also enforces the v2 policies your organization publishes in the ArmorIQ console for Codex (`armorcodex`), including workspace-wide ones. The ArmorCodex MCP server revalidates the bundle through the ArmorIQ proxy every 30 seconds and keeps it on disk, one copy per login. Each call is decided locally from that copy with the same evaluator the backend uses, so an edit in the console reaches Codex within about 30 seconds. A hook fetches the bundle itself only when no copy exists or the copy is over 5 minutes old. When there is no copy, or the copy is over a minute old and the last fetch failed, Bash, apply_patch and MCP calls are blocked. A key that belongs to no organization has no bundle, so only the local file decides.
 
 - Both the organization policy and the local file apply; the stricter decision wins. With no v2 policy for Codex, only the local file decides.
 - A block names the policy: `ArmorIQ policy "<name>" blocked <tool> (...)`.

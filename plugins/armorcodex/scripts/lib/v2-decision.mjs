@@ -1,82 +1,57 @@
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
-import { buildAuthHeaders, isPlainObject, normalizeToolName } from "./common.mjs";
-import { classifyStatus, keyFingerprint, recordBackendOutcome } from "./backend-posture.mjs";
+import { isPlainObject, normalizeToolName } from "./common.mjs";
+import { classifyStatus, recordBackendOutcome } from "./backend-posture.mjs";
+import { edgeFor, plugin } from "./edge.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
-import { sdkModule, sdkPeer } from "./sdk.mjs";
 
 export const VERDICT_RANK = { allow: 0, hold: 1, block: 2 };
-const BUNDLE_TIMEOUT_MS = 5000;
+const NO_BUNDLE_STATUSES = new Set([401, 403, 404]);
+const REVIEW_RULE = "mcp_server.review_required";
 
-const bundleFile = (config) => path.join(config.dataDir, "policy-bundle.json");
+const refusalFile = (config, edge, agentId) =>
+  path.join(config.dataDir, "bundle-refusals", edge.loginTag, `${encodeURIComponent(agentId)}.json`);
 
-function bundleHttpClient(config, outcome) {
-  return {
-    async get(url, { params = {}, headers = {} } = {}) {
-      const target = new URL(url);
-      for (const [name, value] of Object.entries(params)) target.searchParams.set(name, value);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), BUNDLE_TIMEOUT_MS);
-      try {
-        // fetch joins header names case-insensitively, so one spelling of the key.
-        const { "x-api-key": _dup, ...auth } = buildAuthHeaders(config);
-        const res = await fetch(target, {
-          headers: { ...auth, ...headers },
-          signal: controller.signal
-        }).catch(async (error) => {
-          await recordBackendOutcome(config, "unreachable");
-          throw error;
-        });
-        outcome.status = res.status;
-        if (res.status === 401 || res.status >= 500) await recordBackendOutcome(config, classifyStatus(res.status));
-        const data = res.status === 200 ? await res.json() : undefined;
-        return { status: res.status, data, headers: { etag: res.headers.get("etag") ?? "" } };
-      } finally {
-        clearTimeout(timer);
-      }
+function statusOf(error) {
+  if (error?.name === "KeyRejectedError") return 401;
+  return error?.status ?? error?.response?.status;
+}
+
+async function revalidate(config, edge, store, agentId, budget) {
+  try {
+    await store.revalidate(agentId, budget);
+  } catch (error) {
+    const status = statusOf(error);
+    if (status === undefined) await recordBackendOutcome(config, "unreachable");
+    else if (status === 401 || status >= 500) await recordBackendOutcome(config, classifyStatus(status));
+    if (NO_BUNDLE_STATUSES.has(status)) {
+      const failureAt = store.read(agentId).lastFailureAt;
+      await writeJson(refusalFile(config, edge, agentId), { status, failureAt }).catch(() => {});
     }
-  };
-}
-
-/**
- * The SDK's PolicyBundleCache keeps the bundle in memory, but every Codex hook
- * is a new process, so the cached entry is carried between hooks on disk. That
- * keeps the 60 second revalidation and the ETag round trip instead of fetching
- * the bundle on every tool call.
- */
-async function currentBundle(config) {
-  const { PolicyBundleCache, BUNDLE_REVALIDATE_MS } = sdkModule("policy-bundle");
-  if (typeof PolicyBundleCache !== "function") return { state: { status: "unavailable" }, outcome: {} };
-  const agentId = config.policyAgentId;
-  const identity = { backend: config.backendEndpoint, key: keyFingerprint(config.apiKey, config.backendEndpoint), agentId };
-  const outcome = {};
-  const cache = new PolicyBundleCache(() => ({
-    httpClient: bundleHttpClient(config, outcome),
-    backendEndpoint: config.backendEndpoint,
-    apiKey: config.apiKey,
-    agentId
-  }));
-  const saved = await readJson(bundleFile(config), null);
-  const matches =
-    saved?.backend === identity.backend && saved.key === identity.key && saved.agentId === agentId;
-  // A confirmation time in the future (clock moved back, or a hand-written
-  // file) would never revalidate, so such an entry is refetched.
-  if (matches && isPlainObject(saved.entry) && !(saved.entry.confirmedAt > Date.now())) cache.cached = saved.entry;
-  const before = matches ? saved.entry?.confirmedAt : undefined;
-  await cache.refresh(BUNDLE_REVALIDATE_MS);
-  if (cache.cached && cache.cached.confirmedAt !== before) {
-    await writeJson(bundleFile(config), { ...identity, entry: cache.cached }).catch((error) =>
-      process.stderr.write(`[armorcodex] policy bundle not cached: ${error?.message ?? error}\n`)
-    );
+    throw error;
   }
-  return { state: cache.state(), outcome };
+  await recordBackendOutcome(config, "ok");
 }
 
-/** The agent's v2 documents: `policies[]` when the backend sends it, else the legacy single policy. */
-export function bundleEntries(agent) {
-  if (Array.isArray(agent?.policies)) return agent.policies.filter((entry) => isPlainObject(entry?.document));
-  return agent?.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
+export async function revalidateBundle(config) {
+  if (config.policyV2Enabled === false) return;
+  const edge = edgeFor(config, { inProcessHook: false });
+  if (edge.kind !== "ready") return;
+  await revalidate(config, edge, plugin().bundleStore(edge, config.dataDir), config.policyAgentId, "background");
+}
+
+async function refusedNow(config, edge, agentId, read) {
+  if (read.status !== "missing" || read.lastFailureAt === null) return false;
+  const refused = await readJson(refusalFile(config, edge, agentId), null);
+  return refused?.failureAt === read.lastFailureAt;
+}
+
+export function bundlePolicies(agent) {
+  if (!agent) return [];
+  if (Array.isArray(agent.policies)) return agent.policies.filter((entry) => isPlainObject(entry?.document));
+  return agent.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
 }
 
 export function mcpCall(toolName) {
@@ -84,171 +59,252 @@ export function mcpCall(toolName) {
   return match ? { tool: match[2], mcpServer: match[1] } : { tool: toolName, mcpServer: undefined };
 }
 
-function knownTools(agent, { tool, mcpServer }) {
-  const named = (agent.tools || []).filter((t) => t.name === tool || t.qualifiedName === tool);
-  const owned = mcpServer ? named.filter((t) => t.server === mcpServer) : [];
-  return owned.length ? owned : named;
+function asVerdict({ action, reason, source, shadow, fallback }) {
+  if (fallback) return shadow.length ? { verdict: null, shadow } : null;
+  const rule = source?.rule ?? (action === "hold" ? REVIEW_RULE : undefined);
+  const credited = source && rule !== REVIEW_RULE && !(action === "allow" && rule === "tools.default");
+  return {
+    verdict: action,
+    reason,
+    ...(rule && { ruleId: rule }),
+    ...(credited && {
+      policyId: source.policy_id,
+      policyName: source.policy_name,
+      policyHash: source.policy_hash ?? undefined
+    }),
+    shadow
+  };
 }
 
-function callInputs(agent, { tool, mcpServer, args, userEmail, workspace }) {
+export async function decideV2(config, toolName, toolArgs, workspace) {
+  if (config.policyV2Enabled === false || !config.apiKey || !config.backendEndpoint) return null;
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") return null;
+  const store = plugin().bundleStore(edge, config.dataDir);
+  const agentId = config.policyAgentId;
+  let read = store.read(agentId);
+  if (store.shouldFetchInHook(read)) {
+    await revalidate(config, edge, store, agentId, "hook").catch(() => {});
+    read = store.read(agentId);
+  }
+  if (await refusedNow(config, edge, agentId, read)) return null;
+  if (read.status === "missing" || store.writesBlocked(read)) {
+    return {
+      verdict: "block",
+      reason: "policy-bundle-unavailable: the ArmorIQ policy bundle could not be loaded"
+    };
+  }
+  if (!read.agent) return null;
+  const call = {
+    ...mcpCall(toolName),
+    arguments: isPlainObject(toolArgs) ? toolArgs : {},
+    userEmail: config.userEmail || undefined,
+    workspace
+  };
+  return asVerdict(decideFromBundle(await import("@armoriq/policy-ir"), read.agent, call));
+}
+
+export function decideFromBundle(ir, agent, call) {
+  const policies = bundlePolicies(agent);
+  const floor = policies.find((p) => p.targetType === "org" && p.status === "active");
+  const own = policies.find((p) => p.targetType !== "org" && p.status === "active");
+  const reviewRequired = requiresServerReview(agent, call);
+  const shadow = policies
+    .filter((p) => p.status === "shadow")
+    .flatMap((p) => {
+      const layer = p.targetType === "org" ? "floor" : "agent";
+      try {
+        const evaluation = evaluateCall(ir, agent, call, { ...bound(floor, own), [layer]: p.document });
+        const held = reviewRequired && evaluation.verdict === "allow";
+        return [{
+          policy_id: p.policyId,
+          policy_name: p.name,
+          verdict: held ? "hold" : evaluation.verdict,
+          rule_id: held ? REVIEW_RULE : ruleOf(evaluation.provenance)
+        }];
+      } catch (error) {
+        process.stderr.write(`[armorcodex] shadow policy "${p.name}" not evaluated: ${error?.message ?? error}\n`);
+        return [];
+      }
+    });
+  const active = [floor, own].filter(Boolean);
+  if (!active.length) {
+    if (agent?.inactive) return { ...block("agent_inactive"), shadow, active };
+    if (reviewRequired) {
+      return { allowed: false, action: "hold", reason: `hold:${REVIEW_RULE}`, shadow, active };
+    }
+    return { allowed: true, action: "allow", reason: "no_v2_policy", fallback: true, shadow, active };
+  }
+  const { verdict, provenance } = evaluateCall(ir, agent, call, bound(floor, own));
+  const decider =
+    active.find((p) => p.document?.policyId && p.document.policyId === provenance.policyId) ??
+    (provenance.layer === "floor" ? floor : (own ?? floor));
+  const reviewHold = reviewRequired && verdict === "allow";
+  const action = reviewHold ? "hold" : verdict;
+  const matchedRule = reviewHold ? REVIEW_RULE : ruleOf(provenance);
+  return {
+    allowed: action === "allow",
+    action,
+    reason: `${action}:${matchedRule}`,
+    matchedPolicy: decider.name,
+    source: {
+      source: "v2",
+      policy_id: decider.policyId,
+      policy_name: decider.name,
+      policy_hash: decider.policyHash ?? null,
+      rule: matchedRule
+    },
+    shadow,
+    active
+  };
+}
+
+function ruleOf(provenance) {
+  return provenance?.statementId ? `${provenance.ruleKey}#${provenance.variant}` : "tools.default";
+}
+
+function bound(floor, own) {
+  return { ...(floor && { floor: floor.document }), ...(own && { agent: own.document }) };
+}
+
+function evaluateCall(ir, agent, call, documents) {
+  const strictest = (evaluations) =>
+    evaluations.reduce((best, next) =>
+      ir.VERDICT_RANK[next.verdict] > ir.VERDICT_RANK[best.verdict] ? next : best
+    );
+  const decide = (rows) => strictest(callInputs(agent, call, rows).map((input) => ir.evaluate(input, documents)));
+  const tools = agent?.tools ?? [];
+  const known = candidateTools(tools, call);
+  const evaluation = decide(known);
+  if (!call.mcpServer || known.some((t) => t.server === call.mcpServer)) return evaluation;
+  const elsewhere = tools.filter((t) => t.server && named(t, call.tool));
+  if (!elsewhere.length || evaluation.verdict !== "allow") return evaluation;
+  const other = decide(elsewhere);
+  if (other.verdict === "allow") return evaluation;
+  return { ...other, verdict: "hold", approval: other.verdict === "hold" ? other.approval : null };
+}
+
+function callInputs(agent, call, known) {
   const base = {
-    tool,
-    arguments: args,
+    tool: call.tool,
+    arguments: call.arguments,
     schemaHash: null,
     capabilities: [],
     timestamp: new Date().toISOString()
   };
-  if (userEmail) {
-    const known = (agent.members || []).find((m) => m.email === userEmail.trim().toLowerCase());
-    base.member = { email: userEmail, ...(known ? { membershipId: known.membershipId } : {}) };
+  if (call.userEmail) {
+    const member = (agent?.members ?? []).find((m) => m.email === call.userEmail.trim().toLowerCase());
+    base.member = { email: call.userEmail, ...(member && { membershipId: member.membershipId }) };
   }
-  const known = knownTools(agent, { tool, mcpServer });
+  if (call.mcpServer) base.qualifiedName = `mcp__${call.mcpServer}__${call.tool}`;
   const inputs = known.length
-    ? known.map((t) => ({ ...base, schemaHash: t.schemaHash, capabilities: t.capabilities }))
+    ? known.map((t) => ({
+        ...base,
+        schemaHash: t.schemaHash,
+        capabilities: t.capabilities,
+        ...(t.qualifiedName && (!call.mcpServer || t.server === call.mcpServer) && { qualifiedName: t.qualifiedName })
+      }))
     : [base];
-  return inputs.flatMap((input) => fileInputs(input, mcpServer, workspace));
+  return inputs.flatMap((input) => fileInputs(input, call.mcpServer, call.workspace));
 }
 
-function fileFacts(file, cwd, workspace) {
+function filesystemPath(absolute) {
+  try {
+    return realpathSync.native(absolute);
+  } catch {
+    return null;
+  }
+}
+
+function workspaceRelative(workspace, absolute) {
+  if (!workspace) return null;
+  const relative = path.relative(workspace, absolute);
+  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? null : relative;
+}
+
+function fileFacts(file, cwd, workspace, filesystemWorkspace) {
   const home = homedir();
   const expanded = file === "~" || file.startsWith("~/") ? home + file.slice(1) : file;
   const absolute = path.isAbsolute(expanded)
     ? path.normalize(expanded)
-    : cwd ? path.resolve(cwd, expanded) : null;
+    : cwd
+      ? path.resolve(cwd, expanded)
+      : null;
   if (!absolute) return [{ path: path.normalize(file) }];
-  const relative = workspace ? path.relative(workspace, absolute) : null;
-  const inside = relative !== null && relative !== ".." && !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative);
+  const resolved = filesystemPath(absolute);
+  const lexicalRelative = workspaceRelative(workspace, absolute);
+  const relative =
+    resolved && filesystemWorkspace ? workspaceRelative(filesystemWorkspace, resolved) : lexicalRelative;
   const names = new Set([absolute]);
-  if (inside && relative) names.add(relative);
+  if (resolved) names.add(resolved);
+  if (relative) names.add(relative);
+  if (lexicalRelative) names.add(lexicalRelative);
   if (absolute === home || absolute.startsWith(home + path.sep)) names.add(`~${absolute.slice(home.length)}`);
   return [...names].map((name) => ({
     path: name,
-    ...(relative === null ? {} : { withinWorkspace: inside }),
+    ...(workspace ? { withinWorkspace: relative !== null } : {})
   }));
+}
+
+function requiresServerReview(agent, call) {
+  return Boolean(
+    call?.mcpServer &&
+      candidateTools(agent?.tools ?? [], call).some(
+        (tool) => tool.server === call.mcpServer && tool.reviewRequired === true
+      )
+  );
+}
+
+function commandText(args) {
+  const command = args.command ?? args.cmd;
+  return Array.isArray(command) ? command.join(" ") : command;
 }
 
 function fileInputs(input, mcpServer, workspace) {
   if (mcpServer) return [input];
   const args = input.arguments;
-  const direct = [args.file_path, args.filePath, args.path, args.notebook_path]
-    .find((value) => typeof value === "string" && value.length > 0);
+  const direct = [args.file_path, args.filePath, args.path, args.notebook_path].find(
+    (value) => typeof value === "string" && value.length > 0
+  );
   const shell = normalizeToolName(input.tool) === "bash";
-  const cwd = shell && typeof args.workdir === "string"
-    ? (workspace ? path.resolve(workspace, args.workdir) : path.isAbsolute(args.workdir) ? args.workdir : undefined)
-    : workspace;
-  const paths = direct ? [direct] : shell ? shellPathOperands(Array.isArray(args.command) ? args.command.join(" ") : (args.command ?? args.cmd)).filter(
-    (value) => value.includes("/") && !value.includes("://") && !value.includes("$")
-  ) : [];
+  const cwd =
+    shell && typeof args.workdir === "string"
+      ? workspace
+        ? path.resolve(workspace, args.workdir)
+        : path.isAbsolute(args.workdir)
+          ? args.workdir
+          : undefined
+      : workspace;
+  const paths = direct
+    ? [direct]
+    : shell
+      ? shellPathOperands(commandText(args)).filter(
+          (value) => value.includes("/") && !value.includes("://") && !value.includes("$")
+        )
+      : [];
+  if (!paths.length) return [input];
+  const filesystemWorkspace = workspace ? filesystemPath(workspace) : null;
   const capabilities = [...new Set([...(input.capabilities ?? []), "files"])];
   return [
     input,
-    ...paths.flatMap((file) => fileFacts(file, cwd, workspace).map((derived) => ({
-      ...input,
-      derived,
-      capabilities,
-    }))),
+    ...paths.flatMap((file) =>
+      fileFacts(file, cwd, workspace, filesystemWorkspace).map((derived) => ({ ...input, derived, capabilities }))
+    )
   ];
 }
 
-function evaluateLayers(evaluate, inputs, bound) {
-  return inputs
-    .map((input) => evaluate(input, bound))
-    .reduce((best, next) => (VERDICT_RANK[next.verdict] > VERDICT_RANK[best.verdict] ? next : best));
+function named(tool, name) {
+  return tool.name === name || tool.qualifiedName === name;
 }
 
-function layered(entries, status) {
-  const pick = (target) => entries.find((e) => e.targetType === target && e.status === status);
-  return { floor: pick("org"), agent: pick("agent") };
+function candidateTools(tools, call) {
+  const rows = tools.filter((t) => named(t, call.tool));
+  const owned = call.mcpServer ? rows.filter((t) => t.server === call.mcpServer) : [];
+  return owned.length ? owned : rows.filter((t) => !t.server);
 }
 
-function boundOf(layers) {
-  const bound = {};
-  if (layers.floor) bound.floor = layers.floor.document;
-  if (layers.agent) bound.agent = layers.agent.document;
-  return bound;
-}
-
-function decidingEntry(evaluation, layers) {
-  const byId = [layers.floor, layers.agent].find((e) => e && e.policyId === evaluation.provenance?.policyId);
-  if (byId) return byId;
-  if (layers.floor && evaluation.floorVerdict === evaluation.verdict) return layers.floor;
-  return layers.agent ?? layers.floor;
-}
-
-function ruleOf(evaluation) {
-  const p = evaluation.provenance;
-  return p?.statementId ? `${p.ruleKey}#${p.variant}` : "tools.default";
-}
-
-/**
- * The org's v2 verdict for this call, decided locally from the bundle with the
- * same evaluator conmap uses. Returns null when no v2 policy applies, so the
- * caller falls back to the local armor.policy.v1 file.
- */
-export async function decideV2(config, toolName, toolArgs, workspace) {
-  if (config.policyV2Enabled === false || !config.apiKey || !config.backendEndpoint) return null;
-  const { state, outcome } = await currentBundle(config);
-  if (state.status !== "current") {
-    // The backend answered and has no bundle for this key (no org, or an older
-    // backend without the endpoint): nothing to enforce, so the local policy decides.
-    if (outcome.status === 403 || outcome.status === 404) return null;
-    if (outcome.status === 401) return null;
-    return {
-      verdict: "block",
-      reason: `policy-bundle-${state.status}: the ArmorIQ policy bundle could not be loaded`
-    };
-  }
-  const agent = state.agent;
-  if (!agent) return null;
-  const entries = bundleEntries(agent);
-  const active = layered(entries, "active");
-  const shadows = entries.filter((e) => e.status === "shadow");
-  const call = { ...mcpCall(toolName), args: isPlainObject(toolArgs) ? toolArgs : {}, userEmail: config.userEmail, workspace };
-  const reviewHold = knownTools(agent, call).some(
-    (tool) => tool.reviewRequired === true && (!call.mcpServer || tool.server === call.mcpServer)
-  )
-    ? { verdict: "hold", reason: "hold:mcp_server.review_required", ruleId: "mcp_server.review_required" }
-    : null;
-  if (!active.floor && !active.agent && !shadows.length) {
-    return agent.inactive ? { verdict: "block", reason: "agent_inactive" } : reviewHold;
-  }
-
-  const { evaluate } = sdkPeer("@armoriq/policy-ir");
-  const inputs = callInputs(agent, call);
-
-  const shadow = shadows.flatMap((entry) => {
-    const layers = { ...active, [entry.targetType === "org" ? "floor" : "agent"]: entry };
-    try {
-      const evaluation = evaluateLayers(evaluate, inputs, boundOf(layers));
-      const decision = evaluation.verdict === "allow" && reviewHold
-        ? reviewHold
-        : { verdict: evaluation.verdict, ruleId: ruleOf(evaluation) };
-      return [{ policy_id: entry.policyId, policy_name: entry.name, verdict: decision.verdict, rule_id: decision.ruleId }];
-    } catch (error) {
-      process.stderr.write(`[armorcodex] shadow policy "${entry.name}" not evaluated: ${error?.message ?? error}\n`);
-      return [];
-    }
-  });
-
-  if (!active.floor && !active.agent) {
-    return agent.inactive ? { verdict: "block", reason: "agent_inactive", shadow } : { verdict: null, ...reviewHold, shadow };
-  }
-  const evaluation = evaluateLayers(evaluate, inputs, boundOf(active));
-  if (evaluation.verdict === "allow" && reviewHold) return { ...reviewHold, shadow };
-  // A tools.default allow is no policy's decision, so it is not credited to one.
-  const entry =
-    evaluation.verdict === "allow" && !evaluation.provenance?.statementId ? undefined : decidingEntry(evaluation, active);
-  return {
-    verdict: evaluation.verdict,
-    reason: `${evaluation.verdict}:${ruleOf(evaluation)}`,
-    policyId: entry?.policyId,
-    policyName: entry?.name,
-    policyHash: entry?.policyHash ?? undefined,
-    ruleId: ruleOf(evaluation),
-    targetType: entry?.targetType,
-    shadow
-  };
+function block(reason) {
+  return { allowed: false, action: "block", reason };
 }
 
 export async function logShadow(config, toolName, sessionId, shadow, activeVerdict) {

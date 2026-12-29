@@ -17,6 +17,7 @@ import {
 } from "./lib/policy.mjs";
 import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-commands.mjs";
 import { adoptLegacyAudit, auditDrainer, auditPosture, auditQueueFor } from "./lib/audit-drain.mjs";
+import { revalidateBundle } from "./lib/v2-decision.mjs";
 import { BACKEND_UNREACHABLE, STATUS_COMMAND, backendPosture, recordBackendOutcome } from "./lib/backend-posture.mjs";
 
 const MATCHER_OPERATORS = z
@@ -154,6 +155,7 @@ async function issueAndStore(config, pendingPath, request) {
 }
 
 const AUDIT_DRAIN_MS = 5000;
+const BUNDLE_REVALIDATE_MS = 30_000;
 const SHUTDOWN_DRAIN_MS = 3000;
 
 function noteAuditOutcome({ config }, outcome, started) {
@@ -398,6 +400,17 @@ async function run() {
     }
   });
   setInterval(drainer.tick, AUDIT_DRAIN_MS).unref();
+
+  let bundleRun = null;
+  const revalidateBundles = () =>
+    (bundleRun ??= revalidateBundle(currentConfig())
+      .catch((err) => {
+        process.stderr.write(`[armorcodex-policy] policy bundle: ${err instanceof Error ? err.message : err}\n`);
+      })
+      .finally(() => {
+        bundleRun = null;
+      }));
+  setInterval(revalidateBundles, BUNDLE_REVALIDATE_MS).unref();
 
   let stopping;
   const shutdown = () => {

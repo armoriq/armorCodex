@@ -11,6 +11,7 @@ const installedMarker = path.join(pluginRoot, "node_modules", ".armorcodex-insta
 const packageFiles = [
   path.join(pluginRoot, "node_modules", "@armoriq", "sdk", "package.json"),
   path.join(pluginRoot, "node_modules", "@armoriq", "sdk-next", "package.json"),
+  path.join(pluginRoot, "node_modules", "@armoriq", "policy-ir", "package.json"),
   path.join(pluginRoot, "node_modules", "zod", "package.json"),
   path.join(pluginRoot, "node_modules", "@modelcontextprotocol", "sdk", "package.json"),
 ];
