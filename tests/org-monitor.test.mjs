@@ -72,7 +72,7 @@ async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = 
     ARMORCODEX_NO_AUTO_UPDATE: "1",
     ...extraEnv
   };
-  return { dataDir, backend, env };
+  return { dataDir, backend, proxy, env };
 }
 
 async function run(env, stdin) {
@@ -286,11 +286,11 @@ for (const [name, answer, expected] of [
 }
 
 test("Quiet: a v2 hold runs, is recorded as a would-be hold, and files no approval request", async (t) => {
-  const { dataDir, backend, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { localRule: false, bundle: HOLD_BASH_BUNDLE });
+  const { dataDir, proxy, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { localRule: false, bundle: HOLD_BASH_BUNDLE });
   const { pre } = await session(env);
   assert.equal(pre, null);
   await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
 
   assert.deepEqual(queuedRows(dataDir).map((r) => [r.tool, r.status, r.would_be]), [["Bash", "success", "hold"]]);
-  assert.equal(backend.state.paths.includes("/iap/sdk/enforce"), false);
+  assert.deepEqual(proxy.requests.filter((r) => r.route === "check"), []);
 });

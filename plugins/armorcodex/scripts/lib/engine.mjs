@@ -576,12 +576,13 @@ export async function handlePreToolUse(input, config) {
       process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
       policyRecord = await recordUnenforced(input, config, policyRecord, "hold", reason);
     } else {
-      const held = await resolveHold(config, input, decision, intentTokenRaw);
+      const held = await resolveHold(config, input, decision);
       if (held.delegationId) {
         await savePolicyRecord(config, input.tool_use_id, { ...decision.record, delegation_id: held.delegationId });
       }
-      // A blocked row fails the plan on the backend; a held one keeps it open for the approved retry.
-      if (held.action === "block") return denyAndAudit(input, config, held.reason, held.reason, held.delegationId ? "held" : "blocked");
+      if (held.action !== "allow") {
+        return denyAndAudit(input, config, held.reason, held.reason, held.action === "hold" ? "held" : "blocked");
+      }
     }
   }
 
@@ -674,10 +675,8 @@ export async function handlePermissionRequest(input, config) {
 
   const { decision } = await decidePolicy(input, config, toolName, toolInput, { logShadows: false });
   if (decision.verdict === "hold") {
-    const approved = await approvedHold(config, input);
-    if (approved) {
-      const request = approved.delegationId ? ` (request ${approved.delegationId})` : "";
-      return withSystemMessage({}, `ArmorIQ: a workspace member approved this ${toolName} call${request}.`);
+    if (await approvedHold(config, input)) {
+      return withSystemMessage({}, `ArmorIQ: a workspace member approved this ${toolName} call.`);
     }
   }
   if (decision.verdict !== "allow" && shouldDeny(config)) {
