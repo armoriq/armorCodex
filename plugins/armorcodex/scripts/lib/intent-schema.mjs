@@ -41,17 +41,6 @@ export const INTENT_PLAN_ZOD = z.object({
     .describe("Ordered list of tool calls the agent intends to make")
 });
 
-export const INTENT_PLAN_FORMAT = `{
-  "goal": "<one-line summary of the task>",
-  "steps": [
-    {
-      "action": "<ToolName e.g. Read, Edit, Bash, Grep, Glob, Write, WebFetch>",
-      "description": "<why this step is needed>",
-      "metadata": { "inputs": { /* expected tool parameters, optional */ } }
-    }
-  ]
-}`;
-
 export function normalizeIntentPlan(parsed) {
   return {
     steps: parsed.steps.map((s) => {

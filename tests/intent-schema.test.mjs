@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   INTENT_PLAN_ZOD,
-  INTENT_PLAN_FORMAT,
   normalizeIntentPlan
 } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
 
@@ -55,11 +54,4 @@ test("normalizeIntentPlan produces correct shape", () => {
   assert.equal(plan.steps[0].mcp, "codex");
   assert.equal(plan.steps[1].action, "Read");
   assert.deepEqual(plan.steps[1].metadata, {});
-});
-
-test("INTENT_PLAN_FORMAT is a non-empty string", () => {
-  assert.ok(INTENT_PLAN_FORMAT.length > 10);
-  assert.ok(INTENT_PLAN_FORMAT.includes("goal"));
-  assert.ok(INTENT_PLAN_FORMAT.includes("steps"));
-  assert.ok(INTENT_PLAN_FORMAT.includes("action"));
 });

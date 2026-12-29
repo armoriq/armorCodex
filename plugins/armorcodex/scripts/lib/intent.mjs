@@ -1,35 +1,5 @@
 import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
 
-export function extractPlanFromIntentToken(raw) {
-  if (typeof raw !== "string" || !raw.trim()) {
-    return null;
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!isPlainObject(parsed)) {
-    return null;
-  }
-  const rawToken = isPlainObject(parsed.rawToken) ? parsed.rawToken : undefined;
-  const planCandidate =
-    (rawToken && isPlainObject(rawToken.plan) ? rawToken.plan : undefined) ||
-    (isPlainObject(parsed.plan) ? parsed.plan : undefined) ||
-    (isPlainObject(parsed.token) && isPlainObject(parsed.token.plan) ? parsed.token.plan : undefined);
-  if (!planCandidate) {
-    return null;
-  }
-  const expiresAt =
-    Number.isFinite(parsed.expiresAt)
-      ? parsed.expiresAt
-      : isPlainObject(parsed.token) && Number.isFinite(parsed.token.expires_at)
-        ? parsed.token.expires_at
-        : undefined;
-  return { plan: planCandidate, expiresAt };
-}
-
 function stepAction(step) {
   if (typeof step.action === "string") return step.action;
   return typeof step.tool === "string" ? step.tool : "";
@@ -37,17 +7,6 @@ function stepAction(step) {
 
 function stepMatchesTool(step, normalizedTool) {
   return isPlainObject(step) && normalizeToolName(stepAction(step)) === normalizedTool;
-}
-
-export function extractAllowedActions(plan) {
-  const allowed = new Set();
-  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
-  for (const step of steps) {
-    if (isPlainObject(step) && stepAction(step).trim()) {
-      allowed.add(normalizeToolName(stepAction(step)));
-    }
-  }
-  return allowed;
 }
 
 function getStepInputCandidates(step) {
@@ -127,50 +86,6 @@ export function checkToolAgainstPlan({ plan, toolName, toolInput }) {
     };
   }
   return { allowed: true };
-}
-
-export function checkIntentTokenPlan({ intentTokenRaw, toolName, toolParams }) {
-  const parsed = extractPlanFromIntentToken(intentTokenRaw);
-  if (!parsed) {
-    return { matched: false };
-  }
-  if (parsed.expiresAt && Date.now() / 1000 > parsed.expiresAt) {
-    return {
-      matched: true,
-      blockReason:
-        "ArmorIQ intent token expired — call register_intent_plan to refresh, then retry",
-      plan: parsed.plan
-    };
-  }
-  const allowedActions = extractAllowedActions(parsed.plan);
-  if (!allowedActions.has(normalizeToolName(toolName))) {
-    return {
-      matched: true,
-      blockReason: `ArmorIQ intent drift: tool not in plan (${toolName})`,
-      plan: parsed.plan
-    };
-  }
-
-  if (isPlainObject(toolParams)) {
-    const paramCheck = checkToolAgainstPlan({
-      plan: parsed.plan,
-      toolName,
-      toolInput: toolParams
-    });
-    if (!paramCheck.allowed) {
-      return {
-        matched: true,
-        blockReason: paramCheck.reason,
-        plan: parsed.plan
-      };
-    }
-  }
-
-  return {
-    matched: true,
-    params: isPlainObject(toolParams) ? toolParams : undefined,
-    plan: parsed.plan
-  };
 }
 
 /**

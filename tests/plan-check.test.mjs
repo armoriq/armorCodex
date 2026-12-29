@@ -30,7 +30,7 @@ async function setup({ mode = "enforce", planCheck }) {
   };
   const expiresAt = Math.floor(Date.now() / 1000) + 600;
   const token = { planId: randomUUID(), expiresAt, plan: PLAN, planCheck };
-  const session = { plan: PLAN, intentTokenRaw: JSON.stringify(token), allowedActions: [], expiresAt, planCheck };
+  const session = { plan: PLAN, intentTokenRaw: JSON.stringify(token), expiresAt, planCheck };
   await writeFile(config.runtimeFile, JSON.stringify({ sessions: { [SESSION]: { ...session, updatedAt: expiresAt - 600 } } }));
   return config;
 }
@@ -125,4 +125,13 @@ test("ArmorCodex's own tools and the read-only tools stay allowed even when the 
   });
   assert.equal(decisionOf(await preToolUse(config, "mcp__armorcodex_policy__register_intent_plan")), "allow");
   assert.equal(decisionOf(await preToolUse(config, "Read", { path: "a" })), "allow");
+});
+
+test("enforce mode denies a planned call once the session's token expired", async () => {
+  const config = await setup({ planCheck: null });
+  const state = JSON.parse(await readFile(config.runtimeFile, "utf8"));
+  state.sessions[SESSION].expiresAt = Math.floor(Date.now() / 1000) - 5;
+  await writeFile(config.runtimeFile, JSON.stringify(state));
+  const decision = await preToolUse(config, "Bash", { command: "ls" });
+  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /intent token expired.*register_intent_plan/);
 });

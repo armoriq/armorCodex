@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { normalizeToolName } from "../plugins/armorcodex/scripts/lib/common.mjs";
 import {
-  checkIntentTokenPlan,
   checkToolAgainstPlan,
   findPlanStepIndices
 } from "../plugins/armorcodex/scripts/lib/intent.mjs";
@@ -56,16 +55,6 @@ test("MCP tool names keep their delimiters", () => {
   assert.equal(checkToolAgainstPlan({ plan, toolName: "mcp__a__bc", toolInput: {} }).allowed, true);
   assert.equal(checkToolAgainstPlan({ plan, toolName: "mcp__abc", toolInput: {} }).allowed, false);
   assert.equal(checkToolAgainstPlan({ plan, toolName: "abc", toolInput: {} }).allowed, false);
-});
-
-test("a signed plan with clock__curr_time allows the hook name clockcurr_time", () => {
-  const token = {
-    plan: { steps: [{ action: "clock__curr_time" }] },
-    expiresAt: Math.floor(Date.now() / 1000) + 600
-  };
-  const result = checkIntentTokenPlan({ intentTokenRaw: JSON.stringify(token), toolName: "clockcurr_time", toolParams: {} });
-  assert.equal(result.matched, true);
-  assert.equal(result.blockReason, undefined);
 });
 
 test("register_intent_plan stores the name Codex's hook sends, so a disguised step shows its real tool", () => {
