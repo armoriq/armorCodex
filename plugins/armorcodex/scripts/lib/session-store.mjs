@@ -17,7 +17,8 @@ export function keeperLogin(config) {
   return edge.kind === "ready" ? edge.loginTag : null;
 }
 
-const stamped = (state) => (state.kind === "pending" && !state.since ? { ...state, since: Date.now() } : state);
+const WAITING = new Set(["pending", "pending_reanchor"]);
+const stamped = (state) => (WAITING.has(state.kind) && !state.since ? { ...state, since: Date.now() } : state);
 
 function withKeeperToken(session) {
   const state = session.keeper.state;
@@ -82,7 +83,7 @@ function keeperFor(current, plan, login, policyHash) {
   const planHash = plugin().planHashOf(plan);
   const record = { ...kept, generation: (current?.generation ?? 0) + 1, lastActivityAt: Date.now(), login };
   if (state?.kind === "active" || state?.kind === "pending_reanchor") {
-    return { ...record, state: plugin().toPendingReanchor(state, plan) };
+    return { ...record, state: { ...plugin().toPendingReanchor(state, plan), since: Date.now() } };
   }
   const mint = { policy: csrgIntentPolicy(policyHash) };
   return { ...record, state: { kind: "pending", plan, planHash, attempts: 0, nextAttemptAt: 0, since: Date.now(), mint } };
@@ -174,14 +175,17 @@ export async function keepSessions(config) {
 export function keeperProblem(keeper, now = Date.now()) {
   const state = keeper?.state;
   const register = "Register a new plan with register_intent_plan, then retry the tool";
+  const background = "It is still requested in the background; retry the tool once it arrives, or run /armor status";
+  const overdue = (what) =>
+    now - (state.since ?? keeper.lastActivityAt ?? 0) > PENDING_DEADLINE_MS
+      ? `ArmorIQ has not ${what} within ${PENDING_DEADLINE_MS / 1000} s. ${background}`
+      : null;
   const why = {
     refused: () => `ArmorIQ refused to issue this session's token (HTTP ${state.status}: ${state.reason}). ${register}`,
     too_large: () => `ArmorIQ cannot sign this session's plan because it is too large. ${register}`,
     revoked: () => `this session's ArmorIQ token was revoked. ${register}`,
-    pending: () =>
-      now - (state.since ?? keeper.lastActivityAt ?? 0) > PENDING_DEADLINE_MS
-        ? `ArmorIQ has not issued this session's token within ${PENDING_DEADLINE_MS / 1000} s. It is still requested in the background; retry the tool once it arrives, or run /armor status`
-        : null
+    pending: () => overdue("issued this session's token"),
+    pending_reanchor: () => overdue("moved this session's token to the new plan")
   }[state?.kind]?.();
   return why ?? null;
 }

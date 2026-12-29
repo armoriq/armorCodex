@@ -26,7 +26,7 @@ policy MCP server, every 5 s
 PreToolUse(Bash)
   -> read the session's plan and token from runtime.json
   -> evaluate policy
-  -> deny non-read calls when the token was refused, revoked, too large, or not issued within 60 s
+  -> deny non-read calls when the token was refused, revoked, too large, or not issued or re-anchored within 60 s
   -> verify local/signed intent
   -> allow or deny command
 

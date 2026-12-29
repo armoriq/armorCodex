@@ -88,14 +88,24 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     await keepSessions(config);
     await keepSessions(config);
   };
+  const overdue = seed((state) => ({ ...state, since: Date.now() - 61_000 }));
+  const reanchorFails = async (ctx) => {
+    await minted({ status: 200, body: { success: true, jwt_token: "jwt-1", plan_id: "plan-1", expires_at: new Date(Date.now() + 3_600_000).toISOString() } })(ctx);
+    assert.equal(await recordPlan(ctx.config, "s1", OTHER_PLAN, { login: ctx.login, policyHash: "" }), "pending_reanchor");
+    ctx.standIn.answer("reanchor", () => ({ status: 503 }));
+    await keepSessions(ctx.config);
+    assert.equal(ctx.standIn.requests.filter((request) => request.route === "reanchor").length, 1);
+    await overdue(ctx);
+  };
   const register = /Register a new plan with register_intent_plan/;
   const ok = /Backend: no failed call recorded/;
   const rows = [
     ["pending", null, "pending", null, 0, ok],
-    ["pending past the deadline", seed((state) => ({ ...state, since: Date.now() - 61_000 })), "pending", /has not issued this session's token within 60 s/, 0, /Intent token: ArmorIQ has not issued/],
+    ["pending past the deadline", overdue, "pending", /has not issued this session's token within 60 s/, 0, /Intent token: ArmorIQ has not issued/],
     ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 400/],
     ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1, /Backend: rejected the stored key \(401\)/],
     ["a bare 403", minted({ status: 403 }), "refused", /\(HTTP 403: no reason given\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 403/],
+    ["a re-anchor that fails past the deadline", reanchorFails, "pending_reanchor", /has not moved this session's token to the new plan within 60 s/, 1, /Intent token: ArmorIQ has not moved/],
     ["a 422", minted({ status: 422, body: { message: "unknown tool" } }), "refused", /\(HTTP 422: unknown tool\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 422/],
     ["too large to sign", seed(() => ({ kind: "too_large", plan: PLAN, planHash: "h" })), "too_large", /plan because it is too large\. Register/, 0, /Intent token: ArmorIQ cannot sign/],
     ["revoked", seed(() => ({ kind: "revoked", at: 1 })), "revoked", /token was revoked\. Register/, 0, /Intent token: this session's ArmorIQ token was revoked/],
