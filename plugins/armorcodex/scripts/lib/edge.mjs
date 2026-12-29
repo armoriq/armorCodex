@@ -12,7 +12,7 @@ export function plugin() {
 }
 
 export function keyRejectedError() {
-  const exceptions = path.join(path.dirname(require.resolve("@armoriq/sdk-next/plugin")), "..", "exceptions.js");
+  const exceptions = path.join(path.dirname(require.resolve("@armoriq/sdk/plugin")), "..", "exceptions.js");
   return new (require(exceptions).KeyRejectedError)();
 }
 
