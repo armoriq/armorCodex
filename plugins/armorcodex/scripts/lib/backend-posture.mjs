@@ -1,5 +1,5 @@
 import { normalizeToolName } from "./common.mjs";
-import { edgeFor, plugin } from "./edge.mjs";
+import { edgeFor, keyRejectedError, plugin } from "./edge.mjs";
 import { loginCommand } from "./reach.mjs";
 import { leaveOrgMonitor } from "./org-mode.mjs";
 
@@ -45,7 +45,8 @@ export function noteOutcome(config, outcome) {
   const tag = loginTagOf(config);
   if (!tag) return;
   try {
-    plugin().notePosture(config.dataDir, tag, outcome);
+    const status = outcome?.status ?? outcome?.response?.status;
+    plugin().notePosture(config.dataDir, tag, status === 401 ? keyRejectedError() : outcome);
   } catch (error) {
     process.stderr.write(`[armorcodex] backend posture not saved: ${error?.message ?? error}\n`);
   }

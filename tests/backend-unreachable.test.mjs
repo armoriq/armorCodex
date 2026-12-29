@@ -21,6 +21,8 @@ const BUNDLE_ANSWERS = {
   hang: { hang: true },
   503: { status: 503 },
   401: { status: 401, body: { code: "key_rejected" } },
+  "bare 401": { status: 401 },
+  "401 with a reason": { status: 401, body: { reason: "token expired" } },
   outdated: { status: 403, body: { code: "client_outdated", update: "Run the ArmorCodex installer again." } },
   ok: { status: 200, body: { orgId: "org-1", agents: [] } }
 };
@@ -142,29 +144,42 @@ test("a revalidation by the policy MCP server that reaches ArmorIQ again lifts t
   assert.equal(bundleFetches(), 2);
 });
 
-test("a 401 blocks Bash and apply_patch with the login command and sends nothing, for that login only", async (t) => {
-  const { env, home, backend, dataDir, state, bundleFetches, mcpConfig } = await setup(t, "401");
-  for (const [tool, input] of [["Bash", { command: "ls" }], ["apply_patch", { input: "*** Begin Patch\n*** End Patch" }]]) {
-    const { decision } = await preTool(env, tool, input);
-    assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny", tool);
-    assert.match(decision.hookSpecificOutput.permissionDecisionReason, /ArmorIQ rejected the stored key.*login --product armorcodex --backend /);
-  }
-  assert.deepEqual(queuedRows(dataDir), [], "a rejected key sends and queues nothing");
-  assert.equal(bundleFetches(), 1);
+for (const answer of ["401", "bare 401", "401 with a reason"]) {
+  test(`a ${answer} blocks Bash and apply_patch with the login command and sends nothing, for that login only`, async (t) => {
+    const { env, home, backend, dataDir, state, bundleFetches, mcpConfig } = await setup(t, answer);
+    for (const [tool, input] of [["Bash", { command: "ls" }], ["apply_patch", { input: "*** Begin Patch\n*** End Patch" }]]) {
+      const { decision } = await preTool(env, tool, input);
+      assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny", tool);
+      assert.match(decision.hookSpecificOutput.permissionDecisionReason, /ArmorIQ rejected the stored key.*login --product armorcodex --backend /);
+    }
+    assert.deepEqual(queuedRows(dataDir), [], "a rejected key sends and queues nothing");
+    assert.equal(bundleFetches(), 1);
 
-  state.behavior = "ok";
-  signIn(home, { backend: backend.url, apiKey: `${KEY}2` });
-  const { decision } = await preTool(env, "Bash", { command: "ls" });
-  assert.doesNotMatch(decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
-  assert.equal(bundleFetches(), 2);
+    state.behavior = "ok";
+    signIn(home, { backend: backend.url, apiKey: `${KEY}2` });
+    const { decision } = await preTool(env, "Bash", { command: "ls" });
+    assert.doesNotMatch(decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+    assert.equal(bundleFetches(), 2);
 
-  signIn(home, { backend: backend.url, apiKey: KEY });
-  const again = await preTool(env, "Bash", { command: "ls" });
-  assert.match(again.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
-  await revalidateBundle({ ...mcpConfig(), policyV2Enabled: false });
-  const lifted = await preTool(env, "Bash", { command: "ls" });
-  assert.doesNotMatch(lifted.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
-  assert.equal(bundleFetches(), 3);
+    signIn(home, { backend: backend.url, apiKey: KEY });
+    const again = await preTool(env, "Bash", { command: "ls" });
+    assert.match(again.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+    await revalidateBundle({ ...mcpConfig(), policyV2Enabled: false });
+    const lifted = await preTool(env, "Bash", { command: "ls" });
+    assert.doesNotMatch(lifted.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+    assert.equal(bundleFetches(), 3);
+  });
+}
+
+test("with ARMORCODEX_POLICY_V2=false an outage lets Bash run but a rejected key blocks it", async (t) => {
+  const v2Off = async (behavior) => {
+    const { env } = await setup(t, behavior);
+    return preTool({ ...env, ARMORCODEX_POLICY_V2: "false", ARMORCODEX_INTENT_REQUIRED: "false" }, "Bash", { command: "ls" });
+  };
+  assert.equal((await v2Off("503")).decision, null);
+  const { decision } = await v2Off("401");
+  assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /\(key_rejected\).*login --product armorcodex/);
 });
 
 test("a client ArmorIQ calls outdated blocks Bash with the update hint", async (t) => {

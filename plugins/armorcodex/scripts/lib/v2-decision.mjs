@@ -10,6 +10,7 @@ import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 export const VERDICT_RANK = { allow: 0, hold: 1, block: 2 };
 const NO_BUNDLE_STATUSES = new Set([401, 403, 404]);
 const REVIEW_RULE = "mcp_server.review_required";
+const HOOK_REFETCH_MS = 30_000;
 
 const refusalFile = (config, edge, agentId) =>
   path.join(config.dataDir, "bundle-refusals", edge.loginTag, `${encodeURIComponent(agentId)}.json`);
@@ -28,7 +29,7 @@ async function revalidate(config, edge, store, agentId, budget) {
       const failureAt = store.read(agentId).lastFailureAt;
       await writeJson(refusalFile(config, edge, agentId), { status, failureAt }).catch(() => {});
     }
-    if (!NO_BUNDLE_STATUSES.has(status) || error?.name === "KeyRejectedError") noteOutcome(config, error);
+    if (!NO_BUNDLE_STATUSES.has(status) || status === 401) noteOutcome(config, error);
     throw error;
   }
   noteOutcome(config, { status: 200 });
@@ -39,6 +40,12 @@ export async function revalidateBundle(config) {
   const edge = edgeFor(config, { inProcessHook: false });
   if (edge.kind !== "ready") return;
   await revalidate(config, edge, plugin().bundleStore(edge, config.dataDir), config.policyAgentId, "background");
+}
+
+function fetchInHook(store, read) {
+  if (store.shouldFetchInHook(read)) return true;
+  const failedRecently = read.lastFailureAt !== null && Date.now() - read.lastFailureAt < plugin().BUNDLE_TIMING.unreachableHold;
+  return (read.ageMs > HOOK_REFETCH_MS || read.ageMs < 0) && !failedRecently;
 }
 
 async function refusedNow(config, edge, store, agentId, read) {
@@ -76,16 +83,17 @@ function asVerdict({ action, reason, source, shadow, fallback }) {
 }
 
 export async function decideV2(config, toolName, toolArgs, workspace) {
-  if (config.policyV2Enabled === false || !config.apiKey || !config.backendEndpoint) return null;
+  if (!config.apiKey || !config.backendEndpoint) return null;
   const edge = edgeFor(config, { inProcessHook: true });
   if (edge.kind !== "ready") return null;
   const store = plugin().bundleStore(edge, config.dataDir);
   const agentId = config.policyAgentId;
   let read = store.read(agentId);
-  if (store.shouldFetchInHook(read)) {
+  if (fetchInHook(store, read)) {
     await revalidate(config, edge, store, agentId, "hook").catch(() => {});
     read = store.read(agentId);
   }
+  if (config.policyV2Enabled === false) return null;
   if (await refusedNow(config, edge, store, agentId, read)) return null;
   if (read.status === "missing" || store.writesBlocked(read)) {
     if (postureOf(config)?.kind === "unreachable") {

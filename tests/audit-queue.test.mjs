@@ -127,6 +127,7 @@ test("a backend that defers every row gets one request per tick, not a busy loop
 for (const [name, answer, posture] of [
   ["a sent batch", { status: 200, body: {} }, "ok"],
   ["a rejected key", { status: 401, body: { code: "key_rejected" } }, "key_rejected"],
+  ["a 401 without a code", { status: 401, body: {} }, "key_rejected"],
   ["an exhausted quota", { status: 402, body: {} }, "quota_exhausted"],
   ["an outdated client", { status: 403, body: { code: "client_outdated" } }, "outdated"],
   ["a gateway that is down", { status: 503, body: {} }, "unreachable"]
