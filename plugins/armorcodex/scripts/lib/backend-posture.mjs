@@ -139,7 +139,7 @@ const POSTURE_LINES = {
   misconfigured: (p) => `misconfigured (${p.message}): ${BLOCKED}`
 };
 
-export function formatArmorStatus(config, { queuedRows }) {
+export function formatArmorStatus(config, { queuedRows, intentToken }) {
   const lines = ["ArmorCodex status"];
   if (!config.apiKey) {
     lines.push(`  Signed in: no (local only mode, ${config.backendEndpoint})`);
@@ -148,6 +148,7 @@ export function formatArmorStatus(config, { queuedRows }) {
     const posture = postureOf(config) ?? { kind: "ok" };
     lines.push(`  Backend: ${POSTURE_LINES[posture.kind]?.(posture) ?? posture.kind} (from the last ArmorIQ call)`);
   }
+  if (intentToken) lines.push(`  Intent token: ${intentToken}`);
   lines.push(`  Audit rows waiting to upload: ${queuedRows}`);
   lines.push(`  Coverage: ${COVERAGE_LINE}`);
   return lines.join("\n");

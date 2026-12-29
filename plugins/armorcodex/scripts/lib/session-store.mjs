@@ -9,7 +9,7 @@ import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
 
 const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
 export const PENDING_DEADLINE_MS = 60_000;
-const RETRIED_STATUSES = new Set([402, 408, 413, 429]);
+const NOT_REFUSALS = new Set([402, 408, 429]);
 
 export function keeperLogin(config) {
   if (!config.useSdkIntent || !config.apiKey) return null;
@@ -125,7 +125,7 @@ export async function recordPlan(config, sessionId, plan, { login, policyHash })
 
 const refusedStatus = (error) => {
   const status = error?.status;
-  return Number.isInteger(status) && status >= 400 && status < 500 && !RETRIED_STATUSES.has(status) ? status : null;
+  return Number.isInteger(status) && status >= 400 && status < 500 && !NOT_REFUSALS.has(status) ? status : null;
 };
 
 function refusalReason(error) {
@@ -134,7 +134,7 @@ function refusalReason(error) {
 }
 
 async function settleRefusal(store, sessionId, before, errors) {
-  const refusal = errors.find(refusedStatus);
+  const refusal = errors.find((error) => refusedStatus(error) && error.status !== 413);
   if (!refusal || before?.state.kind !== "pending") return;
   const record = await store.read(sessionId);
   const state = record?.state;
@@ -159,12 +159,14 @@ export async function keepSessions(config) {
         validitySeconds: config.validitySeconds
       })
       .catch((error) => [error]);
-    for (const error of errors) noteOutcome(config, error);
+    for (const error of errors) {
+      if (!refusedStatus(error) || error.status === 401) noteOutcome(config, error);
+    }
     await settleRefusal(store, sessionId, before, errors);
   }
 }
 
-export function keeperBlockReason(keeper, toolName, now = Date.now()) {
+export function keeperProblem(keeper, now = Date.now()) {
   const state = keeper?.state;
   const register = "Register a new plan with register_intent_plan, then retry the tool";
   const why = {
@@ -176,5 +178,10 @@ export function keeperBlockReason(keeper, toolName, now = Date.now()) {
         ? `ArmorIQ has not issued this session's token within ${PENDING_DEADLINE_MS / 1000} s. It is still requested in the background; retry the tool once it arrives, or run /armor status`
         : null
   }[state?.kind]?.();
+  return why ?? null;
+}
+
+export function keeperBlockReason(keeper, toolName) {
+  const why = keeperProblem(keeper);
   return why ? `ArmorCodex blocked ${toolName}: ${why}` : null;
 }

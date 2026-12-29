@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { handlePreToolUse, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { normalizeIntentPlan } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
 import {
   keepSessions,
@@ -89,21 +89,24 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     await keepSessions(config);
   };
   const register = /Register a new plan with register_intent_plan/;
+  const ok = /Backend: no failed call recorded/;
   const rows = [
-    ["pending", null, "pending", null, 0],
-    ["pending past the deadline", seed((state) => ({ ...state, since: Date.now() - 61_000 })), "pending", /has not issued this session's token within 60 s/, 0],
-    ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1],
-    ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1],
-    ["a bare 403", minted({ status: 403 }), "refused", /\(HTTP 403: no reason given\)/, 1],
-    ["a 422", minted({ status: 422, body: { message: "unknown tool" } }), "refused", /\(HTTP 422: unknown tool\)/, 1],
-    ["too large to sign", seed(() => ({ kind: "too_large", plan: PLAN, planHash: "h" })), "too_large", /plan because it is too large\. Register/, 0],
-    ["revoked", seed(() => ({ kind: "revoked", at: 1 })), "revoked", /token was revoked\. Register/, 0]
+    ["pending", null, "pending", null, 0, ok],
+    ["pending past the deadline", seed((state) => ({ ...state, since: Date.now() - 61_000 })), "pending", /has not issued this session's token within 60 s/, 0, /Intent token: ArmorIQ has not issued/],
+    ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 400/],
+    ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1, /Backend: rejected the stored key \(401\)/],
+    ["a bare 403", minted({ status: 403 }), "refused", /\(HTTP 403: no reason given\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 403/],
+    ["a 422", minted({ status: 422, body: { message: "unknown tool" } }), "refused", /\(HTTP 422: unknown tool\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 422/],
+    ["too large to sign", seed(() => ({ kind: "too_large", plan: PLAN, planHash: "h" })), "too_large", /plan because it is too large\. Register/, 0, /Intent token: ArmorIQ cannot sign/],
+    ["revoked", seed(() => ({ kind: "revoked", at: 1 })), "revoked", /token was revoked\. Register/, 0, /Intent token: this session's ArmorIQ token was revoked/]
   ];
-  for (const [name, prepare, kind, denied, mints] of rows) {
+  for (const [name, prepare, kind, denied, mints, status] of rows) {
     const ctx = await setup(t);
     assert.equal(await recordPlan(ctx.config, "s1", PLAN, { login: ctx.login, policyHash: "" }), "pending", name);
     await prepare?.(ctx);
     assert.equal((await runtimeSessionStore(ctx.config, ctx.login).read("s1")).state.kind, kind, name);
+    const shown = await handleUserPromptSubmit({ session_id: "s1", prompt: "/armor status" }, ctx.config);
+    assert.match(shown.reason, status, name);
     const output = await preToolUse(ctx.config, "s1");
     const reason = output?.hookSpecificOutput?.permissionDecisionReason ?? null;
     if (denied) assert.match(reason, denied, name);

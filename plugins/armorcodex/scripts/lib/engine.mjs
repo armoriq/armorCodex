@@ -41,7 +41,7 @@ import {
   takeWouldBe
 } from "./org-mode.mjs";
 import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
-import { keeperBlockReason } from "./session-store.mjs";
+import { keeperBlockReason, keeperProblem } from "./session-store.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
 import {
   approvedHold,
@@ -388,7 +388,8 @@ export async function handleUserPromptSubmit(input, config) {
   }
 
   if (isStatusCommand(prompt)) {
-    return blockPrompt(formatArmorStatus(config, { queuedRows: queuedAuditRows(config) }));
+    const keeper = getSession(await loadRuntimeState(config.runtimeFile), sessionId)?.keeper;
+    return blockPrompt(formatArmorStatus(config, { queuedRows: queuedAuditRows(config), intentToken: keeperProblem(keeper) }));
   }
 
   // --- Structured /armor policy commands (staged proposal -> confirm) ---
