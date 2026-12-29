@@ -157,6 +157,22 @@ test("the keeper mints a recorded plan once and PreToolUse enforces the token's 
   assert.match(denied.hookSpecificOutput.permissionDecisionReason, /plan check denied apply_patch \(block:no-edits\)/);
 });
 
+test("a mint that hangs is cut off at the request timeout and the next session still gets its token", async (t) => {
+  const { config, standIn, login } = await setup(t);
+  config.timeoutMs = 200;
+  standIn.answer("mint", ({ body }) =>
+    body.context_id === "s-hung"
+      ? { hang: true }
+      : { status: 200, body: { success: true, jwt_token: "jwt-2", plan_id: "plan-2", expires_at: new Date(Date.now() + 3_600_000).toISOString() } }
+  );
+  await recordPlan(config, "s-hung", PLAN, { login, policyHash: "" });
+  await recordPlan(config, "s-next", PLAN, { login, policyHash: "" });
+  await keepSessions(config);
+  const sessions = await sessionsOf(config);
+  assert.deepEqual([sessions["s-hung"].keeper.state.kind, sessions["s-next"].keeper.state.kind], ["pending", "active"]);
+  assert.deepEqual(tokenRequests(standIn).map(({ body }) => body.context_id), ["s-hung", "s-next"]);
+});
+
 test("registering a plan settles the session's keeper record", async (t) => {
   const hour = Math.floor(Date.now() / 1000) + 3600;
   const rows = [

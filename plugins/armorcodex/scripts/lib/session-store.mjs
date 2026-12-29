@@ -143,11 +143,16 @@ async function settleRefusal(store, sessionId, before, errors) {
   await store.update(sessionId, record.generation, (current) => ({ ...current, state: refused }));
 }
 
+function boundedEdge(edge, timeoutMs) {
+  const request = (route, opts = {}) => edge.request(route, "command", { ...opts, timeoutMs });
+  return { ...edge, backgroundTransport: () => ({ request }) };
+}
+
 export async function keepSessions(config) {
   const login = keeperLogin(config);
   if (!login) return;
   const store = runtimeSessionStore(config, login);
-  const edge = edgeFor(config, { inProcessHook: false });
+  const edge = boundedEdge(edgeFor(config, { inProcessHook: false }), config.timeoutMs);
   for (const sessionId of await store.activeSessions(0)) {
     const before = await store.read(sessionId);
     const errors = await plugin()
