@@ -24,6 +24,19 @@ export function normalizeToolName(name) {
   return TOOL_ALIASES[normalized] ?? normalized;
 }
 
+export function mcpCall(toolName) {
+  const match = /^mcp__(.+?)__(.+)$/i.exec(toolName.trim());
+  return match ? { tool: match[2], mcpServer: match[1] } : { tool: toolName, mcpServer: undefined };
+}
+
+export function callPair(toolName, mcpName) {
+  const { tool, mcpServer } = mcpCall(codexHookName(toolName));
+  if (mcpServer) return { mcp: mcpServer, tool };
+  const name = normalizeToolName(tool);
+  if (name === "bash") return { mcp: mcpName, tool: "Bash" };
+  return { mcp: mcpName, tool: name === "apply_patch" ? name : tool };
+}
+
 export function parseBoolean(value, defaultValue = false) {
   if (typeof value !== "string") {
     return defaultValue;

@@ -308,7 +308,7 @@ test("racing hooks show each message once", async (t) => {
 
 test("login commands select an executable at print time and run from another directory with a bare quoted origin", async (t) => {
   const { dependencies } = JSON.parse(readFileSync(new URL("../plugins/armorcodex/package.json", import.meta.url), "utf8"));
-  const sdk = dependencies["@armoriq/sdk-dev"] ? "@armoriq/sdk-dev" : "@armoriq/sdk";
+  const sdk = dependencies["@armoriq/sdk"].startsWith("npm:@armoriq/sdk-dev@") ? "@armoriq/sdk-dev" : "@armoriq/sdk";
   const cli = sdk === "@armoriq/sdk-dev" ? "armoriq-dev" : "armoriq";
   const home = tempHome(t);
   const bin = path.join(home, "bin");

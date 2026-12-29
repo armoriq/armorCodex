@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { signIn } from "./helpers/login.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
 import { loginTagOf } from "../plugins/armorcodex/scripts/lib/edge.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_orgmonitor000000000000000000";
@@ -124,6 +125,19 @@ for (const [name, answer, extraEnv] of [
     );
   });
 }
+
+// regression: #403
+test("Show in chat: a call outside the plan runs, and the user's line does not carry the plan format", async (t) => {
+  const { env, dataDir } = await setup(t, { enforcementMode: "shadow", monitorNotices: true }, {}, { localRule: false });
+  await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "write a note" });
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, "runtime.json"), "utf8"));
+  state.sessions["s-monitor"].plan = planOf("write a note", [{ action: "apply_patch", arguments: { command: { free: null } } }]);
+  fs.writeFileSync(path.join(dataDir, "runtime.json"), JSON.stringify(state));
+  const pre = await hook(env, { hook_event_name: "PreToolUse", ...bash });
+  assert.deepEqual(pre, {
+    systemMessage: "ArmorIQ would block this call in Enforce (ArmorCodex intent drift: tool not in plan (Bash)). Monitor let it run."
+  });
+});
 
 test("a key the backend rejects blocks the call and names the login command, even in a Quiet workspace", async (t) => {
   const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyRejected: true });

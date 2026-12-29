@@ -6,11 +6,17 @@ import os from "node:os";
 import path from "node:path";
 import { handlePostToolUse, handlePostToolUseFailure, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 const QUEUE_LINE_CAP = 4000;
 const PLAN_ID = randomUUID();
 const SESSION = "sess-audit";
-const PLAN = { steps: [{ action: "Bash" }, { action: "Read" }], metadata: { goal: "inspect" } };
+const LONG_COMMAND = `echo ${"x".repeat(3000)}`;
+const PLAN = planOf("inspect", [
+  { action: "Bash", arguments: { command: "ls" } },
+  { action: "Read", arguments: { file_path: "x" } },
+  { action: "Bash", arguments: { command: LONG_COMMAND } }
+]);
 
 function sdkIntentToken() {
   return {
@@ -71,6 +77,26 @@ test("audit rows reference the plan by id and carry no token, so a 16 KB token s
     assert.equal(row.agent_id, "codex");
     assert.equal(row.client_id, "codex");
     assert.ok(Buffer.byteLength(JSON.stringify(row)) <= QUEUE_LINE_CAP);
+  }
+});
+
+// regression: #403
+test("a call whose arguments the plan does not cover is recorded with the step and the argument's name", async () => {
+  const rows = [
+    [{ command: "ls" }, 0, undefined],
+    [{ command: LONG_COMMAND }, 2, undefined],
+    [{ command: "ls", description: "list" }, 0, undefined],
+    [{ command: "cat secret-plan" }, 0, { reason: "argument_mismatch", step: 0, argument: "command" }],
+    [{ command: `cat ${"y".repeat(3000)}` }, 0, { reason: "argument_mismatch", step: 0, argument: "command" }, "x".repeat(3000)],
+    [{ command: "ls", workdir: "/srv" }, 0, { reason: "argument_not_in_plan", step: 0, argument: "workdir" }],
+    [{}, 0, { reason: "argument_missing", step: 0, argument: "command" }]
+  ];
+  for (const [tool_input, step, armoriq_plan, tool_response = "ok"] of rows) {
+    const config = await setup();
+    await post(config, { tool_input, tool_response: { stdout: tool_response } });
+    const [row] = queuedRows(config.dataDir);
+    assert.equal(row.input.truncated, tool_response === "ok" ? undefined : true);
+    assert.deepEqual([row.status, row.step_index, row.input.armoriq_plan], ["success", step, armoriq_plan]);
   }
 });
 

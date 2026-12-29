@@ -1,13 +1,13 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { handlePreToolUse, handleSessionEnd, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
-import { normalizeIntentPlan } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
 import { queueRevoke } from "../plugins/armorcodex/scripts/lib/keeper-session.mjs";
 import {
   keepSessions,
@@ -17,6 +17,7 @@ import {
 } from "../plugins/armorcodex/scripts/lib/session-store.mjs";
 
 import { signIn } from "./helpers/login.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 const requirePlugin = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
 const { startStandIn } = requirePlugin("@armoriq/sdk/plugin/testing");
@@ -24,12 +25,10 @@ const { Client } = requirePlugin("@modelcontextprotocol/sdk/client/index.js");
 const { StdioClientTransport } = requirePlugin("@modelcontextprotocol/sdk/client/stdio.js");
 const SERVER = fileURLToPath(new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url));
 
-const PLAN = normalizeIntentPlan({
-  goal: "edit a file and track progress",
-  steps: [{ action: "Bash" }, { action: "apply_patch" }, { action: "update_plan" }]
-});
-const OTHER_PLAN = normalizeIntentPlan({ goal: "list files", steps: [{ action: "Bash" }] });
-const THIRD_PLAN = normalizeIntentPlan({ goal: "run the tests", steps: [{ action: "Bash" }] });
+const LS = { action: "Bash", arguments: { command: "ls" } };
+const PLAN = planOf("edit a file and list the folder", [LS, { action: "apply_patch", arguments: { command: { free: null } } }]);
+const OTHER_PLAN = planOf("list files", [LS]);
+const THIRD_PLAN = planOf("run the tests", [LS]);
 const issued = () => ({
   status: 200,
   body: { success: true, jwt_token: "jwt-1", plan_id: "plan-1", expires_at: new Date(Date.now() + 3_600_000).toISOString() }
@@ -104,7 +103,7 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
   const overdue = seed((state) => ({ ...state, since: Date.now() - 61_000 }));
   const reanchorFails = (answer, ageFirst) => async (ctx) => {
     await minted(issued())(ctx);
-    assert.equal(await recordPlan(ctx.config, "s1", OTHER_PLAN, { login: ctx.login, policyHash: "" }), "pending_reanchor");
+    assert.equal(await recordPlan(ctx.config, "s1", OTHER_PLAN, ctx.login), "pending_reanchor");
     ctx.standIn.answer("reanchor", () => answer);
     if (ageFirst) await overdue(ctx);
     await keepSessions(ctx.config);
@@ -112,15 +111,15 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     if (ageFirst) return;
     await overdue(ctx);
     assert.match(await reason(ctx), notMoved);
-    assert.equal(await recordPlan(ctx.config, "s1", THIRD_PLAN, { login: ctx.login, policyHash: "" }), "pending_reanchor");
+    assert.equal(await recordPlan(ctx.config, "s1", THIRD_PLAN, ctx.login), "pending_reanchor");
     assert.match(await reason(ctx), notMoved);
-    assert.equal(await recordPlan(ctx.config, "s1", PLAN, { login: ctx.login, policyHash: "" }), "pending_reanchor");
+    assert.equal(await recordPlan(ctx.config, "s1", PLAN, ctx.login), "pending_reanchor");
   };
   const reason = async ({ config }) => (await preToolUse(config, "s1"))?.hookSpecificOutput?.permissionDecisionReason ?? null;
   const notIssued = /has not issued this session's token within 60 s/;
   const notMoved = /has not moved this session's token to the new plan within 60 s/;
   const replanned = async (ctx) => {
-    const register = (plan) => recordPlan(ctx.config, "s1", plan, { login: ctx.login, policyHash: "" });
+    const register = (plan) => recordPlan(ctx.config, "s1", plan, ctx.login);
     ctx.standIn.answer("mint", () => ({ status: 503 }));
     await keepSessions(ctx.config);
     assert.equal(await reason(ctx), null);
@@ -138,14 +137,16 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
   const replannedAfterRefusal = async (ctx) => {
     await overdue(ctx);
     await minted({ status: 400, body: { message: "plan has no steps" } })(ctx);
-    assert.equal(await recordPlan(ctx.config, "s1", OTHER_PLAN, { login: ctx.login, policyHash: "" }), "pending");
+    assert.equal(await recordPlan(ctx.config, "s1", OTHER_PLAN, ctx.login), "pending");
   };
+  const PLAN_FORMAT = { status: 400, body: { error: "plan_format", path: "/steps", message: "steps must be an array" } };
   const register = /Register a new plan with register_intent_plan/;
   const ok = /Backend: no failed call recorded/;
   const rows = [
     ["pending", null, "pending", null, 0, ok],
     ["pending past the deadline", overdue, "pending", /has not issued this session's token within 60 s/, 0, /Intent token: ArmorIQ has not issued/],
     ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 400/],
+    ["a plan the server refuses", minted(PLAN_FORMAT), "plan_refused", /refused this session's plan \(\/steps: steps must be an array\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused this session's plan/],
     ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1, /Backend: rejected the stored key \(401\)/],
     ["a 403 with no reason", minted({ status: 403, body: { message: "policy forbids" } }), "pending", null, 1, /Backend: unreachable/],
     ["a re-anchor that fails past the deadline", reanchorFails({ status: 503 }), "pending_reanchor", notMoved, 1, /Intent token: ArmorIQ has not moved/],
@@ -159,7 +160,7 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
   ];
   for (const [name, prepare, kind, denied, mints, status] of rows) {
     const ctx = await setup(t);
-    assert.equal(await recordPlan(ctx.config, "s1", PLAN, { login: ctx.login, policyHash: "" }), "pending", name);
+    assert.equal(await recordPlan(ctx.config, "s1", PLAN, ctx.login), "pending", name);
     await prepare?.(ctx);
     assert.equal((await runtimeSessionStore(ctx.config, ctx.login).read("s1")).state.kind, kind, name);
     const shown = await handleUserPromptSubmit({ session_id: "s1", prompt: "/armor status" }, ctx.config);
@@ -203,17 +204,61 @@ const minted = () => ({
 test("the keeper mints a recorded plan once and PreToolUse enforces the token's plan check", async (t) => {
   const { config, standIn, login } = await setup(t);
   standIn.answer("mint", minted);
-  await recordPlan(config, "s3", PLAN, { login, policyHash: "abc" });
+  await recordPlan(config, "s3", PLAN, login);
   await keepSessions(config);
   await keepSessions(config);
   assert.deepEqual(
-    standIn.requests.filter((request) => request.route === "mint").map(({ body }) => [body.context_id, body.policy]),
-    [["s3", { allow: ["*"], deny: [], metadata: { source: "codex", policyHash: "abc" } }]]
+    standIn.requests.filter((request) => request.route === "mint").map(({ body }) => [body.context_id, body.plan]),
+    [["s3", PLAN]]
   );
   assert.equal(JSON.parse((await sessionsOf(config)).s3.intentTokenRaw).planId, "plan-1");
   assert.equal(await preToolUse(config, "s3"), null);
   const denied = await preToolUse(config, "s3", "apply_patch");
   assert.match(denied.hookSpecificOutput.permissionDecisionReason, /plan check denied apply_patch \(block:no-edits\)/);
+});
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+// regression: #403
+test("a plan is minted and re-anchored with the prompt and turn it was registered in", async (t) => {
+  const { config, standIn, login } = await setup(t);
+  standIn.answer("mint", issued);
+  standIn.answer("reanchor", ({ body }) => {
+    const claims = { change: { class: ["SCOPE"] }, trigger: { turn: body.trigger.turn, req: body.trigger.request_sha256 } };
+    return { status: 200, body: { delta: `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s` } };
+  });
+  const turn = async (prompt, plan) => {
+    await handleUserPromptSubmit({ session_id: "s-turns", prompt }, config);
+    for (let registrations = 0; registrations < 2; registrations++) {
+      await recordPlan(config, "s-turns", plan, login);
+      await keepSessions(config);
+    }
+  };
+  await turn("list the files", PLAN);
+  await handleUserPromptSubmit({ session_id: "s-turns", prompt: "/armor status" }, config);
+  await turn("now run the tests", OTHER_PLAN);
+  await turn("again", OTHER_PLAN);
+  const sent = standIn.requests.filter(({ route }) => route === "mint" || route === "reanchor");
+  assert.deepEqual(sent.map(({ route, body }) => [route, body.plan ?? body.newPlan, body.trigger]), [
+    ["mint", PLAN, { turn: 1, request_sha256: sha256("list the files") }],
+    ["reanchor", OTHER_PLAN, { turn: 2, request_sha256: sha256("now run the tests") }],
+    ["reanchor", OTHER_PLAN, { turn: 3, request_sha256: sha256("again") }]
+  ]);
+});
+
+// regression: #403
+test("a session with a plan from an older version drops it and its token on the first call", async (t) => {
+  const { config, login } = await setup(t);
+  const old = { steps: [{ action: "Bash", tool: "Bash", mcp: "codex", metadata: {} }], metadata: { goal: "list" } };
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+  const session = { turn: 4, plan: old, intentTokenRaw: "{}", expiresAt, planCheck: null, keeper: tokenFor(old, login, expiresAt) };
+  await writeFile(config.runtimeFile, JSON.stringify({ sessions: { "s-old": { ...session, updatedAt: expiresAt - 3600 } } }));
+  const denied = await preToolUse(config, "s-old");
+  assert.match(denied.hookSpecificOutput.permissionDecisionReason, /older ArmorCodex wrote.*Call register_intent_plan/);
+  assert.deepEqual(Object.keys((await sessionsOf(config))["s-old"]).sort(), ["turn", "updatedAt"]);
+  assert.deepEqual((await queuedRevokes(config)).map((line) => line.token.jwtToken), ["jwt-old"]);
+  await recordPlan(config, "s-old", PLAN, login);
+  assert.equal(await preToolUse(config, "s-old"), null);
 });
 
 test("a mint that outlasts the request timeout is cut off and the next session still gets its token", async (t) => {
@@ -225,8 +270,8 @@ test("a mint that outlasts the request timeout is cut off and the next session s
     if (body.context_id === "s-hung") mock.timers.tick(config.timeoutMs);
     return issued();
   });
-  await recordPlan(config, "s-hung", PLAN, { login, policyHash: "" });
-  await recordPlan(config, "s-next", PLAN, { login, policyHash: "" });
+  await recordPlan(config, "s-hung", PLAN, login);
+  await recordPlan(config, "s-next", PLAN, login);
   await keepSessions(config);
   const sessions = await sessionsOf(config);
   assert.deepEqual([sessions["s-hung"].keeper.state.kind, sessions["s-next"].keeper.state.kind], ["pending", "active"]);
@@ -252,7 +297,7 @@ test("registering a plan settles the session's keeper record", async (t) => {
       const session = { plan, intentTokenRaw: "x", updatedAt: Math.floor(Date.now() / 1000), keeper: record };
       await writeFile(config.runtimeFile, JSON.stringify({ sessions: { s4: session } }));
     }
-    assert.equal(await recordPlan(config, "s4", PLAN, { login, policyHash: "" }), kind, name);
+    assert.equal(await recordPlan(config, "s4", PLAN, login), kind, name);
     const session = (await sessionsOf(config)).s4;
     assert.deepEqual(
       [session.plan, session.intentTokenRaw && JSON.parse(session.intentTokenRaw).jwtToken, session.keeper.login, session.keeper.state.kind],
@@ -269,7 +314,7 @@ test("registering a plan settles the session's keeper record", async (t) => {
 
 test("the session store writes at the generation it read and serves only its own login", async (t) => {
   const { config, login } = await setup(t);
-  await recordPlan(config, "s5", PLAN, { login, policyHash: "" });
+  await recordPlan(config, "s5", PLAN, login);
   const store = runtimeSessionStore(config, login);
   const { generation } = await store.read("s5");
   assert.equal(await store.update("s5", generation, (record) => record), true);
@@ -363,7 +408,7 @@ test("the policy server asks the keeper for a token as soon as a plan is registe
   t.after(() => client.close());
   const result = await client.callTool({
     name: "register_intent_plan",
-    arguments: { goal: "list files", steps: [{ action: "Bash" }] },
+    arguments: { goal: "list files", steps: [LS] },
     _meta: { sessionId: "s-tick" }
   });
   assert.match(result.content[0].text, /asks ArmorIQ for its token in the background/);

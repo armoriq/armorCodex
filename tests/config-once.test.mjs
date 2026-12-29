@@ -39,7 +39,7 @@ async function startServer(home, env = {}) {
   const register = async (goal, sessionId = "config-once") => {
     const result = await client.callTool({
       name: "register_intent_plan",
-      arguments: { goal, steps: [{ action: "Bash" }] },
+      arguments: { goal, steps: [{ action: "Bash", arguments: { command: "ls" } }] },
       _meta: { sessionId }
     });
     return `${result.content[0].text}\n${stderr}`;

@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
-import { isPlainObject, normalizeToolName } from "./common.mjs";
+import { isPlainObject, mcpCall, normalizeToolName } from "./common.mjs";
 import {
   BACKEND_UNREACHABLE,
   KEY_REJECTED,
@@ -81,11 +81,6 @@ export function bundlePolicies(agent) {
   if (!agent) return [];
   if (Array.isArray(agent.policies)) return agent.policies.filter((entry) => isPlainObject(entry?.document));
   return agent.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
-}
-
-export function mcpCall(toolName) {
-  const match = /^mcp__(.+?)__(.+)$/i.exec(toolName.trim());
-  return match ? { tool: match[2], mcpServer: match[1] } : { tool: toolName, mcpServer: undefined };
 }
 
 function asVerdict({ action, reason, source, shadow, fallback }) {

@@ -6,9 +6,14 @@ import os from "node:os";
 import path from "node:path";
 import { handlePostToolUse, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 const SESSION = "sess-plan-check";
-const PLAN = { steps: [{ action: "Bash" }, { action: "Read" }, { action: "webrun" }], metadata: { goal: "inspect" } };
+const PLAN = planOf("inspect", [
+  { action: "Bash", arguments: { command: "ls" } },
+  { action: "web__run", arguments: { q: "x" } },
+  { action: "mcp__claims__lookup", arguments: { id: 7 } }
+]);
 
 async function setup({ mode = "enforce", planCheck }) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "armorcodex-plan-check-"));
@@ -60,6 +65,13 @@ test("enforce mode denies a listed tool when the check did not validate", async 
   const config = await setup({ planCheck: { ...blocksBash(false), deniedReasons: ["Bash: agent_unresolved"] } });
   const decision = await preToolUse(config, "Bash", { command: "ls" });
   assert.match(decision.hookSpecificOutput.permissionDecisionReason, /plan check denied Bash \(agent_unresolved\)/);
+});
+
+// regression: #403
+test("enforce mode denies an MCP tool the plan check lists by the step's tool name", async () => {
+  const planCheck = { validated: true, deniedTools: ["lookup"], deniedReasons: ["lookup: block:claims#0"] };
+  const decision = await preToolUse(await setup({ planCheck }), "mcp__claims__lookup", { id: 7 });
+  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /plan check denied mcp__claims__lookup \(block:claims#0\)/);
 });
 
 test("monitor mode allows a listed tool, logs it, and its row records the plan check verdict as not enforced", async (t) => {
@@ -130,8 +142,14 @@ test("ArmorCodex's own tools and the read-only tools stay allowed even when the 
 test("enforce mode denies a planned call once the session's token expired", async () => {
   const config = await setup({ planCheck: null });
   const state = JSON.parse(await readFile(config.runtimeFile, "utf8"));
-  state.sessions[SESSION].expiresAt = Math.floor(Date.now() / 1000) - 5;
-  await writeFile(config.runtimeFile, JSON.stringify(state));
-  const decision = await preToolUse(config, "Bash", { command: "ls" });
-  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /intent token expired.*register_intent_plan/);
+  const session = state.sessions[SESSION];
+  session.expiresAt = Math.floor(Date.now() / 1000) - 5;
+  session.intentTokenRaw = JSON.stringify({ ...JSON.parse(session.intentTokenRaw), expiresAt: session.expiresAt });
+  for (const plan of [session.plan, undefined]) {
+    session.plan = plan;
+    await writeFile(config.runtimeFile, JSON.stringify(state));
+    const decision = await preToolUse({ ...config, intentRequired: false }, "Bash", { command: "ls" });
+    assert.equal(decisionOf(decision), "deny");
+    assert.match(decision.hookSpecificOutput.permissionDecisionReason, /intent token expired\. Call register_intent_plan/);
+  }
 });
