@@ -5,7 +5,6 @@ import {
   checkToolAgainstPlan,
   findPlanStepIndices
 } from "./intent.mjs";
-import { createIapService } from "./iap-service.mjs";
 import {
   applyPolicyCommand,
   evaluatePolicy,
@@ -14,7 +13,8 @@ import {
   POLICY_UNREADABLE_NOTICE
 } from "./policy.mjs";
 import { handleArmorPolicyCommand, isArmorPolicyCommand } from "./armor-policy-commands.mjs";
-import { createAuditWal, fitAuditRow } from "./audit-wal.mjs";
+import { fitAuditRow } from "./audit-wal.mjs";
+import { appendAudit, queuedAuditRows } from "./edge.mjs";
 import {
   BACKEND_UNREACHABLE,
   backendPosture,
@@ -380,8 +380,7 @@ export async function handleUserPromptSubmit(input, config) {
   }
 
   if (isStatusCommand(prompt)) {
-    const { rows } = await createAuditWal({ dataDir: config.dataDir }).readBatch(Number.MAX_SAFE_INTEGER);
-    return blockPrompt(await formatArmorStatus(config, { queuedRows: rows.length }));
+    return blockPrompt(await formatArmorStatus(config, { queuedRows: queuedAuditRows(config) }));
   }
 
   // --- Structured /armor policy commands (staged proposal -> confirm) ---
@@ -799,7 +798,7 @@ async function buildAuditRow(input, config, outcome, unknownStep, hold, record) 
 async function auditToolCall(input, config, outcome, unknownStep = 0, hold = undefined, record = undefined) {
   if (!config.auditEnabled || !config.apiKey || typeof input.tool_name !== "string" || !input.tool_name) return;
   try {
-    await createIapService(config).enqueueAudit(await buildAuditRow(input, config, outcome, unknownStep, hold, record));
+    appendAudit(config, await buildAuditRow(input, config, outcome, unknownStep, hold, record));
   } catch (error) {
     process.stderr.write(`[armorcodex] audit row rejected: ${error instanceof Error ? error.message : error}\n`);
   }

@@ -16,17 +16,8 @@ import {
   parsePolicyTextCommand
 } from "./lib/policy.mjs";
 import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-commands.mjs";
-import { createAuditFlusher } from "./lib/audit-flusher.mjs";
-import { createAuditWal } from "./lib/audit-wal.mjs";
-import { createIapService } from "./lib/iap-service.mjs";
-import {
-  BACKEND_UNREACHABLE,
-  STATUS_COMMAND,
-  backendPosture,
-  cachedPosture,
-  classifyStatus,
-  recordBackendOutcome
-} from "./lib/backend-posture.mjs";
+import { auditDrainer, auditPosture, auditQueueFor } from "./lib/audit-drain.mjs";
+import { BACKEND_UNREACHABLE, STATUS_COMMAND, backendPosture, recordBackendOutcome } from "./lib/backend-posture.mjs";
 
 const MATCHER_OPERATORS = z
   .object({
@@ -162,26 +153,12 @@ async function issueAndStore(config, pendingPath, request) {
   }
 }
 
-async function shipQueuedAudit(config) {
-  if (!config.apiKey) return;
-  const posture = await cachedPosture(config);
-  if (posture && posture.state !== "ok") return;
-  const wal = createAuditWal({ dataDir: config.dataDir });
-  const iapService = createIapService(config);
-  for (;;) {
-    const { rows, endOffset } = await wal.readBatch(100);
-    if (rows.length === 0) return;
-    const started = Date.now();
-    try {
-      await iapService.shipAuditBatch(rows);
-    } catch (error) {
-      await recordBackendOutcome(config, typeof error?.status === "number" ? classifyStatus(error.status) : "unreachable", started);
-      throw error;
-    }
-    await recordBackendOutcome(config, "ok", started);
-    await wal.advanceOffset(endOffset);
-    process.stderr.write(`[armorcodex-policy] flushed ${rows.length} audit rows -> offset=${endOffset}\n`);
-  }
+const AUDIT_DRAIN_MS = 5000;
+const SHUTDOWN_DRAIN_MS = 3000;
+
+function noteAuditOutcome({ config }, outcome, started) {
+  const posture = auditPosture(outcome);
+  if (posture) return recordBackendOutcome(config, posture, started);
 }
 
 async function run() {
@@ -405,17 +382,21 @@ async function run() {
     }
   );
 
-  const flusher = createAuditFlusher({
-    ship: () => shipQueuedAudit(currentConfig()),
+  const drainer = auditDrainer({
+    queueFor: () => auditQueueFor(currentConfig()),
+    noteOutcome: noteAuditOutcome,
     onError: (err) => {
-      process.stderr.write(`[armorcodex-policy] flusher: ${err instanceof Error ? err.message : err}\n`);
-    },
-    intervalMs: 5000
+      process.stderr.write(`[armorcodex-policy] audit drain: ${err instanceof Error ? err.message : err}\n`);
+    }
   });
+  setInterval(drainer.tick, AUDIT_DRAIN_MS).unref();
 
   let stopping;
   const shutdown = () => {
-    stopping ??= flusher.stop().then(() => process.exit(0));
+    stopping ??= Promise.race([
+      drainer.stop(),
+      new Promise((resolve) => setTimeout(resolve, SHUTDOWN_DRAIN_MS))
+    ]).then(() => process.exit(0));
   };
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
