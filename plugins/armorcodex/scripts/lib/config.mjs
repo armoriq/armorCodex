@@ -42,19 +42,6 @@ function pairedRow(backend) {
   return Object.values(ENDPOINTS).find((row) => row.backend === backend);
 }
 
-const ENDPOINT_VARIABLES = {
-  proxyEndpoint: ["proxy", "PROXY_ENDPOINT or ARMORCODEX_PROXY_ENDPOINT"],
-  iapEndpoint: ["IAP", "IAP_ENDPOINT or ARMORCODEX_IAP_ENDPOINT"],
-};
-
-export function requireEndpoint(config, name) {
-  if (config[name]) return config[name];
-  const [label, variables] = ENDPOINT_VARIABLES[name];
-  throw new Error(
-    `${config.backendEndpoint} is not a known ArmorIQ backend, so ArmorCodex has no ${label} for it. Set ${variables}.`,
-  );
-}
-
 const firstSet = (env, ...names) =>
   names.map((name) => env[name]?.trim()).find(Boolean) || "";
 
@@ -224,8 +211,6 @@ export function loadSettings(env = process.env) {
     // One attempt per tool call is usually right — a hung backend shouldn't
     // stall Codex for timeout * retries. Users who really want retries can
     // opt in via ARMORCODEX_MAX_RETRIES.
-    maxRetries: parseInteger(env.ARMORCODEX_MAX_RETRIES, 1),
-    verifySsl: parseBoolean(env.ARMORCODEX_VERIFY_SSL, true),
     llmId: env.ARMORCODEX_LLM_ID?.trim() || "openai-codex",
     // Sent on dashboard telemetry (token usage) and in the intent plan metadata
     // so attribution works with a single generic API key (no per-product key).
@@ -284,7 +269,6 @@ function localOverrides(settings, env) {
     !settings.policyV2Enabled && "ARMORCODEX_POLICY_V2=false",
     !settings.mcpDenyByDefault && "ARMORCODEX_MCP_DENY_BY_DEFAULT=false",
     !settings.intentRequired && "ARMORCODEX_INTENT_REQUIRED=false",
-    !settings.verifySsl && "ARMORCODEX_VERIFY_SSL=false",
     backendVariable,
     env.ARMORCODEX_POLICY_FILE?.trim() && "ARMORCODEX_POLICY_FILE"
   ].filter(Boolean);

@@ -181,32 +181,37 @@ test("in a Quiet workspace the guard still stops a shell command that deletes Ar
   assert.ok(fs.existsSync(path.join(dataDir, "policy.json")));
 });
 
-test("each local switch that turns enforcement down is reported on the call's audit row", async (t) => {
-  const { dataDir, env } = await setup(
-    t,
-    { enforcementMode: "enforce" },
+for (const [name, extraEnv, decision, overrides] of [
+  [
+    "each local switch that turns enforcement down is reported",
     {
       ARMORCODEX_MODE: "monitor",
       ARMORCODEX_POLICY_V2: "false",
       ARMORCODEX_MCP_DENY_BY_DEFAULT: "false",
-      ARMORCODEX_INTENT_REQUIRED: "false",
-      ARMORCODEX_VERIFY_SSL: "false"
-    }
-  );
-  fs.rmSync(path.join(dataDir, "policy.json"));
-  await hook(env, { hook_event_name: "SessionStart", source: "startup" });
-  assert.equal(await hook(env, { hook_event_name: "PreToolUse", ...bash }), null);
-  await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
-  const [row] = queuedRows(dataDir);
-  assert.deepEqual(row.input.armoriq_policy.local_overrides, [
-    "ARMORCODEX_MODE=monitor",
-    "ARMORCODEX_POLICY_V2=false",
-    "ARMORCODEX_MCP_DENY_BY_DEFAULT=false",
-    "ARMORCODEX_INTENT_REQUIRED=false",
-    "ARMORCODEX_VERIFY_SSL=false",
-    "BACKEND_ENDPOINT"
-  ]);
-});
+      ARMORCODEX_INTENT_REQUIRED: "false"
+    },
+    null,
+    [
+      "ARMORCODEX_MODE=monitor",
+      "ARMORCODEX_POLICY_V2=false",
+      "ARMORCODEX_MCP_DENY_BY_DEFAULT=false",
+      "ARMORCODEX_INTENT_REQUIRED=false",
+      "BACKEND_ENDPOINT"
+    ]
+  ],
+  ["no enforcement switch set reports only the backend override", {}, "deny", ["BACKEND_ENDPOINT"]]
+]) {
+  test(`${name} on the call's audit row`, async (t) => {
+    const { dataDir, env } = await setup(t, { enforcementMode: "enforce" }, extraEnv);
+    fs.rmSync(path.join(dataDir, "policy.json"));
+    await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+    const pre = await hook(env, { hook_event_name: "PreToolUse", ...bash });
+    assert.equal(pre?.hookSpecificOutput?.permissionDecision ?? null, decision);
+    await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a.txt" } });
+    const [row] = queuedRows(dataDir);
+    assert.deepEqual(row.input.armoriq_policy.local_overrides, overrides);
+  });
+}
 
 test("a key the backend rejects denies a write when workspace mode was Quiet", async (t) => {
   const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyRejected: true });

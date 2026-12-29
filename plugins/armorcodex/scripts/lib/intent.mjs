@@ -1,44 +1,4 @@
 import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
-import { CLIENT } from "./client-identity.mjs";
-import { requireEndpoint } from "./config.mjs";
-import { sdkModule } from "./sdk.mjs";
-
-const sdkClientCache = new Map();
-
-function buildSdkClientKey(config) {
-  return [
-    config.apiKey,
-    config.userId,
-    config.agentId,
-    config.contextId,
-    config.iapEndpoint,
-    config.proxyEndpoint,
-    config.backendEndpoint
-  ].join("|");
-}
-
-export function getSdkClient(config) {
-  const key = buildSdkClientKey(config);
-  const cached = sdkClientCache.get(key);
-  if (cached) {
-    return cached;
-  }
-  const client = new (sdkModule("client").ArmorIQClient)({
-    apiKey: config.apiKey,
-    userId: config.userId,
-    agentId: config.agentId,
-    contextId: config.contextId,
-    iapEndpoint: requireEndpoint(config, "iapEndpoint"),
-    proxyEndpoint: requireEndpoint(config, "proxyEndpoint"),
-    backendEndpoint: config.backendEndpoint,
-    timeout: config.timeoutMs,
-    maxRetries: config.maxRetries,
-    verifySsl: config.verifySsl,
-    client: CLIENT
-  });
-  sdkClientCache.set(key, client);
-  return client;
-}
 
 export function extractPlanFromIntentToken(raw) {
   if (typeof raw !== "string" || !raw.trim()) {
@@ -220,35 +180,4 @@ export function checkIntentTokenPlan({ intentTokenRaw, toolName, toolParams }) {
  */
 export function csrgIntentPolicy(policyHash) {
   return { allow: ["*"], deny: [], metadata: { source: "codex", policyHash: policyHash ?? "" } };
-}
-
-export async function requestIntent(config, payload) {
-  if (!isPlainObject(payload.plan)) {
-    throw new Error("ArmorCodex requests an intent token only for a registered plan");
-  }
-  if (!config.useSdkIntent || !config.apiKey) {
-    return { skipped: true };
-  }
-  const client = getSdkClient(config);
-  const plan = payload.plan;
-  const metadata = {
-    source: "codex",
-    session_id: payload.session_id,
-    policy_hash: payload.policy_hash,
-    ...payload.metadata
-  };
-  const capture = client.capturePlan(config.llmId, payload.prompt || "", plan, metadata);
-  const token = await client.getIntentToken(capture, csrgIntentPolicy(payload.policy_hash), payload.validitySeconds, {
-    contextId: payload.session_id
-  });
-  const tokenRaw = JSON.stringify(token);
-  const parsedFromToken = extractPlanFromIntentToken(tokenRaw);
-  return {
-    skipped: false,
-    source: "armoriq-sdk",
-    tokenRaw,
-    plan: parsedFromToken?.plan || plan,
-    expiresAt: Number.isFinite(token.expiresAt) ? token.expiresAt : parsedFromToken?.expiresAt,
-    planCheck: token.planCheck
-  };
 }

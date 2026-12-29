@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import { loadConfig, requireEndpoint } from "../plugins/armorcodex/scripts/lib/config.mjs";
-import { getSdkClient } from "../plugins/armorcodex/scripts/lib/intent.mjs";
+import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
 
 const ROWS = {
   production: ["https://api.armoriq.ai", "https://proxy.armoriq.ai", "https://iap.armoriq.ai"],
@@ -10,9 +8,6 @@ const ROWS = {
   local: ["http://127.0.0.1:3000", "http://127.0.0.1:3001", "http://127.0.0.1:8080"],
 };
 const CUSTOM = "http://127.0.0.1:3930";
-const { ARMORIQ_ENV: BUILD_ENV } = createRequire(
-  new URL("../plugins/armorcodex/package.json", import.meta.url),
-)("@armoriq/sdk/dist/_build_env.js");
 
 const paired = (config) => [config.backendEndpoint, config.proxyEndpoint, config.iapEndpoint];
 
@@ -50,18 +45,4 @@ test("explicit proxy and IAP variables win over the pairing", () => {
     ARMORCODEX_PROXY_ENDPOINT: "http://127.0.0.1:3933",
   });
   assert.deepEqual(paired(staging), [ROWS.staging[0], "http://127.0.0.1:3933", ROWS.staging[2]]);
-});
-
-test("requireEndpoint names the variable a custom backend is missing", () => {
-  const config = loadConfig({ BACKEND_ENDPOINT: CUSTOM });
-  assert.throws(() => requireEndpoint(config, "proxyEndpoint"), /http:\/\/127\.0\.0\.1:3930.*PROXY_ENDPOINT/);
-  assert.throws(() => requireEndpoint(config, "iapEndpoint"), /IAP_ENDPOINT/);
-  assert.equal(requireEndpoint(loadConfig({}), "proxyEndpoint"), ROWS[BUILD_ENV][1]);
-});
-
-test("the SDK client is never built with an endpoint config did not resolve", () => {
-  const noProxy = loadConfig({ BACKEND_ENDPOINT: CUSTOM, ARMORIQ_API_KEY: "ak_test_pairing", IAP_ENDPOINT: "http://127.0.0.1:3932" });
-  assert.throws(() => getSdkClient(noProxy), /PROXY_ENDPOINT/);
-  const noIap = loadConfig({ BACKEND_ENDPOINT: CUSTOM, ARMORIQ_API_KEY: "ak_test_pairing", PROXY_ENDPOINT: "http://127.0.0.1:3931" });
-  assert.throws(() => getSdkClient(noIap), /IAP_ENDPOINT/);
 });
