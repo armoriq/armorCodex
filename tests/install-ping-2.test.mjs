@@ -802,7 +802,7 @@ test("the hook router shows the notice before the first ping and otherwise prese
   assert.deepEqual(outputs["0"], outputs["1"]);
 });
 
-test("the worker entry point reads stdin and acknowledges counts against a local server", async (t) => {
+test("the worker entry point sends the anonymous ping on the contract route and deletes counts on a 2xx", async (t) => {
   const home = tempHome(t);
   mkdirSync(countsDir(home), { recursive: true });
   const file = countsFile(home, "2026-11-13");
@@ -817,7 +817,7 @@ test("the worker entry point reads stdin and acknowledges counts against a local
       headers: req.headers,
       body: JSON.parse(Buffer.concat(chunks).toString()),
     });
-    res.writeHead(204).end();
+    res.writeHead(contract.endpoint.successStatus).end();
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -859,8 +859,9 @@ globalThis.fetch = (url, init) => {
   assert.equal(code, 0, stderr);
   assert.equal(requests.length, 1);
   const [request] = requests;
-  assert.equal(request.method, "POST");
-  assert.equal(request.url, "/install-pings");
+  assert.equal(request.method, contract.endpoint.method);
+  assert.equal(request.url, contract.endpoint.path);
+  assert.equal(request.headers["content-type"], contract.endpoint.contentType);
   assert.equal(request.headers.authorization, undefined);
   assert.equal(request.headers["x-api-key"], undefined);
   schema.parse(request.body);
