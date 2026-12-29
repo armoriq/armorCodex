@@ -1,7 +1,8 @@
 import { nowEpochSeconds } from "./common.mjs";
-import { readJson, writeJson } from "./fs-store.mjs";
+import { readJson, withFileLock, writeJson } from "./fs-store.mjs";
 
 const MAX_SESSION_AGE_SECONDS = 60 * 60 * 24;
+const loaded = new WeakMap();
 
 export async function loadRuntimeState(runtimeFilePath) {
   const initial = { sessions: {}, discoveredTools: [] };
@@ -12,7 +13,12 @@ export async function loadRuntimeState(runtimeFilePath) {
   const discoveredTools = Array.isArray(raw?.discoveredTools)
     ? raw.discoveredTools
     : [];
-  return { sessions, discoveredTools };
+  return remember({ sessions, discoveredTools });
+}
+
+function remember(state) {
+  loaded.set(state, structuredClone({ sessions: state.sessions, discoveredTools: getDiscoveredTools(state) }));
+  return state;
 }
 
 export function getSession(runtimeState, sessionId) {
@@ -49,9 +55,45 @@ export function pruneSessions(runtimeState) {
   }
 }
 
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+function mergedFields(base = {}, ours, disk) {
+  if (disk === undefined) return ours;
+  const out = { ...disk };
+  for (const key of new Set([...Object.keys(base), ...Object.keys(ours)])) {
+    if (same(ours[key], base[key])) continue;
+    if (ours[key] === undefined) delete out[key];
+    else out[key] = ours[key];
+  }
+  return out;
+}
+
+function merged(ours, disk) {
+  const base = loaded.get(ours);
+  if (!base) return ours;
+  const sessions = { ...disk.sessions };
+  for (const id of new Set([...Object.keys(base.sessions), ...Object.keys(ours.sessions)])) {
+    if (same(ours.sessions[id], base.sessions[id])) continue;
+    if (ours.sessions[id] === undefined) delete sessions[id];
+    else sessions[id] = mergedFields(base.sessions[id], ours.sessions[id], disk.sessions[id]);
+  }
+  const known = new Set([...base.discoveredTools, ...disk.discoveredTools].map((t) => t.toLowerCase()));
+  const added = getDiscoveredTools(ours).filter((t) => !known.has(t.toLowerCase()));
+  return { sessions, discoveredTools: [...disk.discoveredTools, ...added] };
+}
+
 export async function saveRuntimeState(runtimeFilePath, runtimeState) {
-  pruneSessions(runtimeState);
-  await writeJson(runtimeFilePath, runtimeState);
+  await updateRuntimeLocked(runtimeFilePath, (state) => merged(runtimeState, state));
+  remember(runtimeState);
+}
+
+export async function updateRuntimeLocked(runtimeFilePath, change) {
+  await withFileLock(`${runtimeFilePath}.lock`, async () => {
+    const current = await loadRuntimeState(runtimeFilePath);
+    const state = (await change(current)) ?? current;
+    pruneSessions(state);
+    await writeJson(runtimeFilePath, state);
+  });
 }
 
 export function upsertDiscoveredTool(runtimeState, toolName) {

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, mkdirSync, openSync, statSync, writeSync } from "node:fs";
-import { appendFile, chmod, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, link, mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 export async function readJson(filePath, fallbackValue) {
   try {
@@ -134,3 +135,109 @@ export async function renameIfExists(filePath, destPath) {
   }
 }
 
+
+const LOCK_WAIT_MS = 5_000;
+const LOCK_MAX_HOLD_MS = 30_000;
+const UNREADABLE_LOCK_STALE_MS = 1_000;
+
+export function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+async function lockOwner(lockPath) {
+  let handle;
+  try {
+    handle = await open(lockPath, "r");
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const st = await handle.stat();
+    const raw = (await handle.readFile("utf8")).trim();
+    return { pid: /^[1-9]\d*$/.test(raw) ? Number(raw) : 0, ageMs: Date.now() - st.mtimeMs, ino: st.ino };
+  } finally {
+    await handle.close();
+  }
+}
+
+const isStale = (owner, maxHoldMs) =>
+  owner.ageMs > maxHoldMs || (owner.pid ? !isAlive(owner.pid) : owner.ageMs > UNREADABLE_LOCK_STALE_MS);
+
+async function linkLock(lockPath) {
+  const tmpPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmpPath, String(process.pid), { encoding: "utf8", mode: PRIVATE_FILE_MODE, flag: "wx" });
+  try {
+    await link(tmpPath, lockPath);
+    return true;
+  } catch (error) {
+    if (error?.code === "EEXIST") return false;
+    throw error;
+  } finally {
+    await unlink(tmpPath).catch(() => {});
+  }
+}
+
+async function removeIfStale(lockPath, maxHoldMs) {
+  const owner = await lockOwner(lockPath);
+  if (!owner || !isStale(owner, maxHoldMs)) return;
+  const grave = `${lockPath}.${process.pid}.${randomUUID()}.stale`;
+  try {
+    await rename(lockPath, grave);
+  } catch (error) {
+    if (error?.code === "ENOENT") return;
+    throw error;
+  }
+  if ((await stat(grave)).ino !== owner.ino) await link(grave, lockPath).catch(() => {});
+  await unlink(grave).catch(() => {});
+}
+
+async function releaseIfOurs(lockPath) {
+  const owner = await lockOwner(lockPath).catch(() => null);
+  if (owner?.pid === process.pid) await unlink(lockPath).catch(() => {});
+}
+
+async function breakStaleLock(lockPath, maxHoldMs) {
+  const breaker = `${lockPath}.break`;
+  if (!(await linkLock(breaker))) {
+    await removeIfStale(breaker, LOCK_WAIT_MS);
+    return;
+  }
+  try {
+    await removeIfStale(lockPath, maxHoldMs);
+  } finally {
+    await releaseIfOurs(breaker);
+  }
+}
+
+export async function tryFileLock(lockPath, { maxHoldMs = Infinity } = {}) {
+  await ensurePrivateDir(path.dirname(lockPath));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (await linkLock(lockPath)) return () => releaseIfOurs(lockPath);
+    const owner = await lockOwner(lockPath);
+    if (owner && !isStale(owner, maxHoldMs)) return null;
+    if (owner) await breakStaleLock(lockPath, maxHoldMs);
+  }
+  return null;
+}
+
+export async function withFileLock(lockPath, fn, waitMs = LOCK_WAIT_MS) {
+  const until = Date.now() + waitMs;
+  const take = () => tryFileLock(lockPath, { maxHoldMs: LOCK_MAX_HOLD_MS });
+  let release = await take();
+  while (!release) {
+    if (Date.now() > until) throw new Error(`${lockPath} is held by another process`);
+    await sleep(25);
+    release = await take();
+  }
+  try {
+    return await fn();
+  } finally {
+    await release();
+  }
+}
