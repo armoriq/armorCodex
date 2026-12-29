@@ -61,6 +61,7 @@ const STATE_NAMES = [
   "policy-shadow.jsonl",
   "monitor.jsonl",
   "usage-sync.log",
+  "obs-ship.log",
   "policy-holds",
   "policy-decisions",
   "tool-starts",

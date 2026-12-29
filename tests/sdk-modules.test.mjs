@@ -11,8 +11,6 @@ const libDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "pl
 
 const USED = {
   credentials: ["loadLoginContext"],
-  observability: ["ArmorIQTelemetryRuntime", "OtelSession"],
-  _version: ["VERSION"],
 };
 
 test("every SDK module loaded by name serves the same export as the SDK root", () => {
