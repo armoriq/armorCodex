@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseBoolean } from "./common.mjs";
 import { scheduleHookSync } from "./hook-sync.mjs";
+import { installMarker } from "./install-marker.mjs";
 import { UPDATE_COMMAND, checkForUpdate, isNewerVersion, runningVersion, updateNotice } from "./update-check.mjs";
 
 export const STAGE_MARKER = ".armorcodex-staged.json";
@@ -297,9 +298,7 @@ export async function stageUpdate(options = {}) {
 
     const version = JSON.parse(readFileSync(path.join(pluginDir, "package.json"), "utf8")).version;
     if (typeof version !== "string" || !version) throw new Error("staged plugin package.json has no version");
-    // bootstrap.mjs reinstalls dependencies inside the first hook unless this
-    // marker names the running version.
-    writeFileSync(path.join(pluginDir, "node_modules", ".armorcodex-installed"), version, "utf8");
+    writeFileSync(path.join(pluginDir, "node_modules", ".armorcodex-installed"), installMarker(pluginDir), "utf8");
 
     await writeFile(
       stageMarkerPath(paths.staging),

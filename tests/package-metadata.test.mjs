@@ -6,7 +6,7 @@ function readJson(relativePath) {
   return JSON.parse(readFileSync(new URL(relativePath, import.meta.url), "utf8"));
 }
 
-test("release metadata uses the registry production SDK 0.8.24 and one ArmorCodex version", () => {
+test("release metadata uses the registry SDK 0.8.24, SDK 1.1 as sdk-next, and one ArmorCodex version", () => {
   const pkg = readJson("../plugins/armorcodex/package.json");
   const lock = readJson("../plugins/armorcodex/package-lock.json");
   const plugin = readJson("../plugins/armorcodex/.codex-plugin/plugin.json");
@@ -23,6 +23,11 @@ test("release metadata uses the registry production SDK 0.8.24 and one ArmorCode
   assert.match(lockedSdk.resolved, /^https:\/\/registry\.npmjs\.org\//);
   assert.match(lockedSdk.integrity, /^sha512-/);
   assert.equal(lockedSdk.link, undefined);
+  const lockedNext = lock.packages["node_modules/@armoriq/sdk-next"];
+  assert.equal(pkg.dependencies["@armoriq/sdk-next"], "npm:@armoriq/sdk@^1.1.1");
+  assert.equal(lockedNext.name, "@armoriq/sdk");
+  assert.match(lockedNext.version, /^1\.(1\.([1-9]\d*)|([2-9]|\d{2,})\.\d+)$/);
+  assert.match(lockedNext.resolved, /^https:\/\/registry\.npmjs\.org\/@armoriq\/sdk\//);
   assert.equal(
     Object.keys(lock.packages).some((key) => key.includes("armoriq-sdk-customer-ts")),
     false,
@@ -63,7 +68,7 @@ test("every locked @armoriq package has the integrity the registry serves", asyn
   const locked = Object.entries(lock.packages).filter(([key]) => key.startsWith("node_modules/@armoriq/"));
   assert.notEqual(locked.length, 0);
   for (const [key, entry] of locked) {
-    const name = key.slice("node_modules/".length);
+    const name = entry.name ?? key.slice("node_modules/".length);
     const response = await fetch(`https://registry.npmjs.org/${name}/${entry.version}`, {
       signal: AbortSignal.timeout(15_000),
     });
