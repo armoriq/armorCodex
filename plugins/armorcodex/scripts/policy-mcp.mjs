@@ -116,6 +116,11 @@ async function run() {
     return { config, state: await loadPolicyState(config.policyFile) };
   };
   await ensurePrivateDir(settings.dataDir);
+  if (process.env.ARMORCODEX_INTENT_URL?.trim()) {
+    process.stderr.write(
+      "[armorcodex-policy] ARMORCODEX_INTENT_URL is no longer used: intent tokens come from ArmorIQ through the SDK keeper. Remove it from your environment.\n"
+    );
+  }
   const server = new McpServer({
     name: "armorcodex-policy",
     version: "0.1.0"

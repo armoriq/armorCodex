@@ -43,7 +43,7 @@ test("building the SDK client leaves ARMORIQ_ENV and the saved login in place", 
   }
 });
 
-async function startServer(home) {
+async function startServer(home, env = {}) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["--import", SANDBOX, SERVER],
@@ -51,7 +51,8 @@ async function startServer(home) {
       HOME: home,
       ARMORCODEX_TEST_HOME: home,
       TMPDIR: os.tmpdir(),
-      ARMORCODEX_DATA_DIR: path.join(home, "data")
+      ARMORCODEX_DATA_DIR: path.join(home, "data"),
+      ...env
     },
     stderr: "pipe"
   });
@@ -70,13 +71,15 @@ async function startServer(home) {
   return { client, register };
 }
 
-test("the MCP server picks up a login made after it started", async () => {
+test("the MCP server picks up a login made after it started and warns once about the removed intent URL", async () => {
   const home = tempHome();
-  const { client, register } = await startServer(home);
+  const { client, register } = await startServer(home, { ARMORCODEX_INTENT_URL: "http://127.0.0.1:9/intent" });
   try {
     assert.match(await register("before-login"), /no ArmorIQ backend configured/);
     signIn(home, { backend: DEFAULT_BACKEND, apiKey: KEY });
-    assert.match(await register("after-login"), /asks ArmorIQ for its token in the background/);
+    const output = await register("after-login");
+    assert.match(output, /asks ArmorIQ for its token in the background/);
+    assert.equal(output.match(/ARMORCODEX_INTENT_URL is no longer used/g)?.length, 1);
   } finally {
     await client.close();
     fs.rmSync(home, { recursive: true, force: true });
