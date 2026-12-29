@@ -26,7 +26,6 @@ async function setup({ mode = "enforce", planCheck }) {
     apiKey: "ak_test_plancheck00000000000000000000",
     auditEnabled: true,
     useSdkIntent: false,
-    intentEndpoint: "",
     intentRequired: true,
     llmId: "openai-codex",
     mcpName: "codex",
@@ -146,7 +145,6 @@ test("requestIntent returns the token's plan check", async (t) => {
     {
       apiKey: "ak_test_plancheck00000000000000000000",
       useSdkIntent: true,
-      intentEndpoint: "",
       userId: "user-login",
       agentId: "codex",
       contextId: "default",
@@ -170,7 +168,6 @@ test("requestIntent signs an allow list CSRG accepts, not the local rule list", 
     {
       apiKey: "ak_test_plancheck00000000000000000000",
       useSdkIntent: true,
-      intentEndpoint: "",
       userId: "user-login",
       agentId: "codex",
       contextId: "default",

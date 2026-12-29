@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,8 +15,10 @@ export const KEY = "ak_test_codex_live_0001";
 export const USER = `user-of-${KEY}`;
 export const GENERATION = randomUUID();
 export const isoAgo = (ms) => new Date(Date.now() - ms).toISOString();
+const { startStandIn } = createRequire(path.join(SCRIPTS, "..", "package.json"))("@armoriq/sdk-next/plugin/testing");
+const proxies = new Map();
 
-export function backend() {
+export async function backend() {
   const batches = [];
   const singles = [];
   let release;
@@ -32,9 +35,6 @@ export function backend() {
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(data));
       };
-      if (req.url === "/iap/validate-key") return reply(200, { userId: USER });
-      if (req.url.startsWith("/api-keys/device-history-sync"))
-        return reply(200, { requestId: b.requestId, requestedAt: b.requestId && isoAgo(0) });
       if (req.url === "/dashboard/token-usage/stream") return reply(200, { generation: b.generation });
       if (req.url.startsWith("/dashboard/token-usage/runs/")) {
         const runId = req.url.split("/").at(-1);
@@ -87,11 +87,17 @@ export function backend() {
       reply(404, {});
     });
   });
-  return new Promise((resolve) =>
-    server.listen(0, "127.0.0.1", () =>
-      resolve(Object.assign(b, { server, url: `http://127.0.0.1:${server.address().port}` }))
-    )
-  );
+  const proxy = await startStandIn();
+  proxy.answer("accountKey", () => ({ status: 200, body: { userId: USER } }));
+  proxy.answer("accountDeviceHistory", () => ({
+    status: 200,
+    body: { requestId: b.requestId, requestedAt: b.requestId && isoAgo(0) },
+  }));
+  proxy.answer("policyBundle", () => ({ status: 404 }));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  Object.assign(b, { server, proxy, url: `http://127.0.0.1:${server.address().port}` });
+  proxies.set(b.url, proxy.url);
+  return b;
 }
 
 export function home(url, loggedInAt) {
@@ -109,8 +115,8 @@ export const env = (h, url, extra = {}) => ({
   ARMORIQ_ENV: "local",
   ARMORCODEX_USE_PRODUCTION: "false",
   ARMORCODEX_BACKEND_ENDPOINT: url,
-  IAP_ENDPOINT: url,
-  PROXY_ENDPOINT: url,
+  ARMORCODEX_IAP_ENDPOINT: url,
+  ARMORCODEX_PROXY_ENDPOINT: proxies.get(url) ?? url,
   ARMORCODEX_NO_AUTO_UPDATE: "1",
   ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),
   ...extra,
@@ -194,4 +200,6 @@ export async function closeBackend(b) {
   b.release();
   b.server.closeAllConnections();
   await new Promise((r) => b.server.close(r));
+  await b.proxy.close();
+  proxies.delete(b.url);
 }

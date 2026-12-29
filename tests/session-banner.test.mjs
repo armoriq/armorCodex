@@ -75,6 +75,7 @@ test("a backend that is down at session start is named, with what it blocks", as
   const standIn = await startStandIn();
   t.after(() => standIn.close());
   standIn.answer("policyBundle", () => ({ status: 503 }));
+  standIn.answer("profilesActive", () => ({ status: 503 }));
   const down = { backendEndpoint: standIn.url, proxyEndpoint: standIn.url, iapEndpoint: standIn.url, policyAgentId: "armorcodex" };
   const enforcing = await configFor(t, down);
   await handlePreToolUse({ session_id: "s-banner", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "tu0" }, enforcing);

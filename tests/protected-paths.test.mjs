@@ -18,7 +18,6 @@ before(() => {
     ...loadConfig({ ARMORCODEX_MODE: "monitor", ARMORCODEX_INTENT_REQUIRED: "false", ARMORCODEX_MCP_DENY_BY_DEFAULT: "false" }),
     apiKey: "",
     useSdkIntent: false,
-    intentEndpoint: "",
   };
   assert.equal(config.mode, "monitor");
   assert.equal(config.dataDir, path.join(home, ".codex", "armorcodex"));

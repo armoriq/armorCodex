@@ -132,7 +132,7 @@ export function withLogin(settings, env = process.env) {
     ...login?.profile,
   };
   const tracing = !settings.observabilityDisabled && Boolean(apiKey);
-  const orgMonitor = Boolean(apiKey) && orgMonitorFor(settings.dataDir, env);
+  const orgMonitor = Boolean(apiKey) && orgMonitorFor({ ...settings, apiKey }, env);
   return {
     ...settings,
     ...(orgMonitor && {
@@ -147,7 +147,7 @@ export function withLogin(settings, env = process.env) {
       }
     }),
     orgMonitor,
-    orgMonitorNotices: orgMonitor && orgMonitorNoticesFor(settings.dataDir, env),
+    orgMonitorNotices: orgMonitor && orgMonitorNoticesFor({ ...settings, apiKey }, env),
     apiKey,
     orgId,
     userId,
@@ -219,7 +219,6 @@ export function loadSettings(env = process.env) {
     observabilityProduct: "armorcodex",
 
     useSdkIntent: parseBoolean(env.ARMORCODEX_USE_SDK_INTENT, true),
-    intentEndpoint: env.ARMORCODEX_INTENT_URL?.trim() || "",
     validitySeconds: Math.min(parseInteger(env.ARMORCODEX_VALIDITY_SECONDS, 3600), 3600),
     timeoutMs,
     // One attempt per tool call is usually right — a hung backend shouldn't

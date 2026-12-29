@@ -32,7 +32,6 @@ async function setup() {
     apiKey: "ak_test_auditrow0000000000000000000",
     auditEnabled: true,
     useSdkIntent: false,
-    intentEndpoint: "",
     intentRequired: true,
     llmId: "openai-codex",
     mcpName: "codex",

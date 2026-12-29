@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
@@ -12,62 +11,46 @@ import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_orgmonitor000000000000000000";
-const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk-next/plugin/testing"
-);
+const sdkRequire = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
+const { startStandIn } = sdkRequire("@armoriq/sdk-next/plugin/testing");
+const { createPluginEdge } = sdkRequire("@armoriq/sdk-next/plugin");
+const loginTag = (url, apiKey = KEY) =>
+  createPluginEdge({ loginOrigin: url, apiKey, client: { product: "armorcodex", version: "1.0.0" }, monitorAware: true, inProcessHook: true })
+    .loginTag;
 
 const BUNDLE = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-bundle-armorcodex.json", import.meta.url), "utf8"));
 const FLOOR_HOLD = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-v2-floor-bash-hold.json", import.meta.url), "utf8"));
 const HOLD_BASH_BUNDLE = { ...BUNDLE, agents: [{ ...BUNDLE.agents[0], policies: [FLOOR_HOLD] }] };
 
-function startBackend(answer, { profileStatus = 200 } = {}) {
-  const state = { profileHeaders: [], paths: [], profileStatus };
-  const server = http.createServer((req, res) => {
-    req.resume();
-    req.on("end", () => {
-      const route = req.url.split("?")[0];
-      state.paths.push(route);
-      if (route === "/policies/profiles/active") state.profileHeaders.push(req.headers);
-      const [status, body] =
-        route === "/policies/profiles/active"
-          ? [state.profileStatus, { version: 1, policy: null, ...answer }]
-          : [200, { written: 1, failures: [] }];
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify(body));
-    });
-  });
-  return new Promise((resolve) =>
-    server.listen(0, "127.0.0.1", () => resolve({ server, state, url: `http://127.0.0.1:${server.address().port}` }))
-  );
-}
-
-async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = null, bundle = null, keyRejected = false, ...backendOptions } = {}) {
+async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = null, cachedLogin = null, bundle = null, keyRejected = false, profileStatus = 200 } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-orgmonitor-"));
   const dataDir = path.join(home, "data");
-  const backend = await startBackend(answer, backendOptions);
   const proxy = await startStandIn();
+  const backend = { profileStatus };
+  proxy.answer("profilesActive", () => ({ status: backend.profileStatus, body: { version: 1, policy: null, ...answer } }));
   proxy.answer("policyBundle", () =>
     keyRejected ? { status: 401, body: { code: "key_rejected" } } : bundle ? { status: 200, body: bundle } : { status: 404 }
   );
   t.after(async () => {
-    backend.server.closeAllConnections();
-    backend.server.close();
     await proxy.close();
     fs.rmSync(home, { recursive: true, force: true });
   });
-  signIn(home, { backend: backend.url, apiKey: KEY });
+  signIn(home, { backend: proxy.url, apiKey: KEY });
   fs.mkdirSync(dataDir, { recursive: true });
   const rules = localRule ? [{ id: "no-bash", action: "deny", tool: "Bash" }] : [];
   fs.writeFileSync(path.join(dataDir, "policy.json"), JSON.stringify({ version: 1, policy: { rules }, history: [] }));
-  if (cachedMode) fs.writeFileSync(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: cachedMode, notices: false }));
+  if (cachedMode) {
+    const login = cachedLogin ?? loginTag(proxy.url);
+    fs.writeFileSync(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: cachedMode, notices: false, login }));
+  }
   const env = {
     PATH: process.env.PATH,
     HOME: home,
     ARMORCODEX_TEST_HOME: home,
     TMPDIR: os.tmpdir(),
     ARMORCODEX_DATA_DIR: dataDir,
-    BACKEND_ENDPOINT: backend.url,
-    ARMORCODEX_IAP_ENDPOINT: backend.url,
+    BACKEND_ENDPOINT: proxy.url,
+    ARMORCODEX_IAP_ENDPOINT: proxy.url,
     ARMORCODEX_PROXY_ENDPOINT: proxy.url,
     ARMORCODEX_NO_AUTO_UPDATE: "1",
     ...extraEnv
@@ -99,7 +82,7 @@ async function session(env) {
 }
 
 test("Quiet: the session shows nothing, a denied call runs, and its row says Enforce would have blocked it", async (t) => {
-  const { dataDir, backend, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
+  const { dataDir, proxy, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
   const { start, prompt, pre } = await session(env);
   assert.equal(start, null);
   assert.equal(prompt, null);
@@ -115,7 +98,9 @@ test("Quiet: the session shows nothing, a denied call runs, and its row says Enf
   // regression: #327
   assert.equal(typeof rows[0].duration_ms, "number");
   assert.match(rows[0].would_be_reason, /no-bash|denied|Bash/i);
-  assert.equal(backend.state.profileHeaders[0]["x-armoriq-monitor-aware"], "1");
+  const [profile] = proxy.requests.filter((r) => r.route === "profilesActive");
+  assert.equal(profile.headers["x-armoriq-monitor-aware"], "1");
+  assert.match(profile.headers["x-armoriq-client"], /^armorcodex\//);
 });
 
 test("Show in chat: the denied call runs with one line for the user and no permission decision", async (t) => {
@@ -168,7 +153,7 @@ for (const [name, saved] of [
 test("when the server cannot answer, the last mode it confirmed still applies", async (t) => {
   const { dataDir, backend, env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false });
   await hook(env, { hook_event_name: "SessionStart", source: "startup" });
-  backend.state.profileStatus = 500;
+  backend.profileStatus = 500;
   const { start, pre } = await session(env);
   assert.equal(start, null);
   assert.equal(pre, null);
@@ -262,14 +247,16 @@ for (const [name, call, broken, logged] of [
   });
 }
 
-for (const [name, answer, cachedMode, profileStatus, decision] of [
-  ["a failed fetch keeps a cached Block", { enforcementMode: "shadow" }, "enforce", 500, "deny"],
-  ["no cache and a failed fetch enforces", { enforcementMode: "enforce" }, null, 500, "deny"]
+for (const [name, answer, cachedMode, cachedLogin, profileStatus, decision] of [
+  ["a failed fetch keeps a cached Block", { enforcementMode: "shadow" }, "enforce", null, 500, "deny"],
+  ["a failed fetch keeps a cached Quiet", { enforcementMode: "enforce" }, "shadow", null, 500, null],
+  ["no cache and a failed fetch enforces", { enforcementMode: "enforce" }, null, null, 500, "deny"],
+  ["another login's cached Quiet with a failed fetch enforces", { enforcementMode: "shadow" }, "shadow", "0123456789abcdef", 500, "deny"]
 ]) {
   test(`the workspace mode: ${name}`, async (t) => {
-    const { env } = await setup(t, answer, {}, { cachedMode, profileStatus });
+    const { env } = await setup(t, answer, {}, { cachedMode, cachedLogin, profileStatus });
     const { pre } = await session(env);
-    assert.equal(pre?.hookSpecificOutput?.permissionDecision, decision);
+    assert.equal(pre?.hookSpecificOutput?.permissionDecision ?? null, decision);
   });
 }
 

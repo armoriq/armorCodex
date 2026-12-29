@@ -1,10 +1,4 @@
-import {
-  buildAuthHeaders,
-  isPlainObject,
-  isSubsetValue,
-  normalizeToolName,
-  postJson
-} from "./common.mjs";
+import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
 import { CLIENT } from "./client-identity.mjs";
 import { requireEndpoint } from "./config.mjs";
 import { sdkModule } from "./sdk.mjs";
@@ -232,42 +226,6 @@ export async function requestIntent(config, payload) {
   if (!isPlainObject(payload.plan)) {
     throw new Error("ArmorCodex requests an intent token only for a registered plan");
   }
-  if (config.intentEndpoint) {
-    const response = await postJson(
-      config.intentEndpoint,
-      payload,
-      buildAuthHeaders(config),
-      config.timeoutMs
-    );
-    if (!response.ok) {
-      throw new Error(response.text || `Intent request failed: ${response.status}`);
-    }
-    const data = isPlainObject(response.data) ? response.data : {};
-    const tokenRaw =
-      typeof data.intentTokenRaw === "string"
-        ? data.intentTokenRaw
-        : typeof data.tokenRaw === "string"
-          ? data.tokenRaw
-          : isPlainObject(data.token)
-            ? JSON.stringify(data.token)
-            : undefined;
-    const parsedFromToken = tokenRaw ? extractPlanFromIntentToken(tokenRaw) : null;
-    const plan = isPlainObject(data.plan) ? data.plan : parsedFromToken?.plan;
-    const expiresAt =
-      Number.isFinite(data.expiresAt)
-        ? data.expiresAt
-        : Number.isFinite(data.expires_at)
-          ? data.expires_at
-          : parsedFromToken?.expiresAt;
-    return {
-      skipped: false,
-      source: "custom-endpoint",
-      tokenRaw,
-      plan,
-      expiresAt
-    };
-  }
-
   if (!config.useSdkIntent || !config.apiKey) {
     return { skipped: true };
   }

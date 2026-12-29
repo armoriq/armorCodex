@@ -17,7 +17,7 @@ async function hookConfig(env = {}) {
   const config = withHome(home, () =>
     loadConfig({ ARMORCODEX_DATA_DIR: dataDir, ARMORCODEX_MODE: "enforce", ARMORCODEX_INTENT_REQUIRED: "false", ...env })
   );
-  return { ...config, apiKey: "", useSdkIntent: false, intentEndpoint: "" };
+  return { ...config, apiKey: "", useSdkIntent: false };
 }
 
 const preToolUse = (config, toolName) =>
