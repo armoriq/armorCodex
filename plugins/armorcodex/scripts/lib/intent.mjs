@@ -224,7 +224,7 @@ export function checkIntentTokenPlan({ intentTokenRaw, toolName, toolParams }) {
  * refuses every plan step when it has no allow list, so a held call could never
  * pass the backend's step check. Local rules are already enforced in PreToolUse.
  */
-function csrgIntentPolicy(policyHash) {
+export function csrgIntentPolicy(policyHash) {
   return { allow: ["*"], deny: [], metadata: { source: "codex", policyHash: policyHash ?? "" } };
 }
 

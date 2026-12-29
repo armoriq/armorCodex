@@ -4,6 +4,9 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Removed
+- The ARMORCODEX_INTENT_URL custom mint endpoint. Intent tokens now come from ArmorIQ through the SDK keeper in the policy MCP server. The setting is ignored, and the policy server prints a warning to stderr at start when it is set.
+
 ## [0.3.11] - 2026-12-16
 
 - Removed the unused CSRG client code. The crypto_policy_enabled option and the ARMORCODEX_CRYPTO_POLICY_ENABLED, CSRG_VERIFY_ENABLED, REQUIRE_CSRG_PROOFS, ARMORCODEX_VERIFY_STEP_URL, CSRG_ENDPOINT and CSRG_URL settings are now ignored (#363).

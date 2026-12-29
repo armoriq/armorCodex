@@ -15,7 +15,7 @@ This document describes what ArmorCodex captures, how long ArmorIQ keeps it, and
 | API keys | ArmorIQ backend (per user, per org) | Until revoked + 30 days | `armoriq keys revoke <id>` |
 | OAuth credentials (when applicable) | ArmorIQ backend | Until token revocation + 30 days | OAuth revoke flow |
 | Local audit queue | Customer machine, `~/.codex/armorcodex/audit/<login>/` | Cleared on plugin uninstall or by user | `rm -rf ~/.codex/armorcodex/` |
-| Pending intent plan files | Customer machine, `~/.codex/armorcodex/pending-plan.json` | Replaced per prompt, removed on session end | n/a (ephemeral) |
+| Revoke requests for tokens of a previous login | Customer machine, `~/.codex/armorcodex/revoke-requests.jsonl` | Until sent to ArmorIQ | n/a (ephemeral) |
 | Account metadata (email, org membership) | ArmorIQ backend | While account active, 30 days after deletion | Account deletion request |
 | Anonymous daily install pings and signed out daily counts | ArmorIQ backend, separate from accounts | Indefinite | Turn off future pings with `ARMORIQ_USAGE_PING_DISABLED=1`, `DO_NOT_TRACK=1`, or `"usagePing": false` in `~/.armoriq/settings.json`; account deletion cannot locate these anonymous rows |
 

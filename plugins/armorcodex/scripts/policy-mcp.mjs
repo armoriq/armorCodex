@@ -1,11 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { unlink } from "node:fs/promises";
-import path from "node:path";
 import { z } from "zod";
 import { loadSettings, withLogin } from "./lib/config.mjs";
-import { ensurePrivateDir, writeJson } from "./lib/fs-store.mjs";
-import { extractAllowedActions, requestIntent } from "./lib/intent.mjs";
+import { ensurePrivateDir } from "./lib/fs-store.mjs";
 import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, normalizeIntentPlan } from "./lib/intent-schema.mjs";
 import {
   applyPolicyCommand,
@@ -19,6 +16,7 @@ import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-com
 import { adoptLegacyAudit, auditDrainer, auditQueueFor, noteAuditOutcome } from "./lib/audit-drain.mjs";
 import { revalidateBundle } from "./lib/v2-decision.mjs";
 import { KEY_REJECTED, noteOutcome, postureOf } from "./lib/backend-posture.mjs";
+import { PENDING_DEADLINE_MS, keepSessions, keeperLogin, recordPlan } from "./lib/session-store.mjs";
 
 const MATCHER_OPERATORS = z
   .object({
@@ -105,57 +103,9 @@ function codexSessionId(extra) {
   return typeof id === "string" && /^[A-Za-z0-9_-]+$/.test(id) ? id : "";
 }
 
-const INTENT_DEADLINE_MS = 30_000;
-const registrations = new Map();
-
-function serializeRegistration(sessionId, task) {
-  const run = (registrations.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(task);
-  registrations.set(sessionId, run);
-  return run;
-}
-
-function withDeadline(promise, ms) {
-  let timer;
-  const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no token within ${ms / 1000} s`)), ms);
-  });
-  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
-}
-
-function storeLocalPlan(pendingPath, plan) {
-  return writeJson(pendingPath, {
-    plan,
-    tokenRaw: "",
-    allowedActions: Array.from(extractAllowedActions(plan)),
-    registeredAt: Date.now()
-  });
-}
-
-async function issueAndStore(config, pendingPath, request) {
-  const startedAt = Date.now();
-  await writeJson(pendingPath, { status: "issuing", startedAt, deadlineAt: startedAt + INTENT_DEADLINE_MS });
-  try {
-    const result = await withDeadline(requestIntent(config, request), INTENT_DEADLINE_MS);
-    if (!result?.tokenRaw) {
-      throw new Error("the backend returned no token");
-    }
-    const plan = result.plan || request.plan;
-    await writeJson(pendingPath, {
-      plan,
-      tokenRaw: result.tokenRaw,
-      allowedActions: Array.from(extractAllowedActions(plan)),
-      expiresAt: result.expiresAt,
-      planCheck: result.planCheck ?? null,
-      registeredAt: Date.now()
-    });
-  } catch (err) {
-    await unlink(pendingPath).catch(() => {});
-    throw err;
-  }
-}
-
 const AUDIT_DRAIN_MS = 5000;
 const BUNDLE_REVALIDATE_MS = 30_000;
+const KEEPER_TICK_MS = 5000;
 const SHUTDOWN_DRAIN_MS = 3000;
 
 async function run() {
@@ -166,6 +116,11 @@ async function run() {
     return { config, state: await loadPolicyState(config.policyFile) };
   };
   await ensurePrivateDir(settings.dataDir);
+  if (process.env.ARMORCODEX_INTENT_URL?.trim()) {
+    process.stderr.write(
+      "[armorcodex-policy] ARMORCODEX_INTENT_URL is no longer used: intent tokens come from ArmorIQ through the SDK keeper. Remove it from your environment.\n"
+    );
+  }
   const server = new McpServer({
     name: "armorcodex-policy",
     version: "0.1.0"
@@ -330,45 +285,22 @@ async function run() {
 
       const config = currentConfig();
       const plan = normalizeIntentPlan(parsed.data);
-      const pendingPath = path.join(config.dataDir, `pending-plan.${sessionId}.json`);
       const summary = { steps: plan.steps.length, goal: parsed.data.goal };
-
-      if (!config.intentEndpoint && !(config.useSdkIntent && config.apiKey)) {
-        await storeLocalPlan(pendingPath, plan);
+      const rejected = postureOf(config)?.kind === KEY_REJECTED;
+      const login = rejected ? null : keeperLogin(config);
+      const policyHash = login ? computePolicyHash((await loadPolicyState(config.policyFile)).document) : "";
+      await recordPlan(config, sessionId, plan, { login, policyHash });
+      if (login) {
         return toTextResult(
-          `Intent registered: ${plan.steps.length} steps. Plan stored locally (no ArmorIQ backend configured).`,
+          `Intent registered: ${plan.steps.length} steps. ArmorCodex enforces this plan now and asks ArmorIQ for its token in the background. ` +
+            `If ArmorIQ refuses the plan or sends no token within ${PENDING_DEADLINE_MS / 1000} s, tool calls that are not read-only are blocked with the reason.`,
           summary
         );
       }
-
-      if (postureOf(config)?.kind === KEY_REJECTED) {
-        await storeLocalPlan(pendingPath, plan);
-        return toTextResult(
-          `Intent registered: ${plan.steps.length} steps. Plan stored locally (the ArmorIQ backend rejected the stored key, local only mode).`,
-          summary
-        );
-      }
-
-      try {
-        await serializeRegistration(sessionId, async () => {
-          const policyState = await loadPolicyState(config.policyFile);
-          await issueAndStore(config, pendingPath, {
-            prompt: parsed.data.goal,
-            plan,
-            session_id: sessionId,
-            policy_hash: computePolicyHash(policyState.document),
-            policy: policyState.policy,
-            validitySeconds: config.validitySeconds,
-            metadata: { source: "codex", planning: "codex-registered" }
-          });
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return toTextResult(
-          `Plan rejected: the ArmorIQ token request failed (${msg}). Nothing was stored; register the plan again.`
-        );
-      }
-      return toTextResult(`Intent registered: ${plan.steps.length} steps. ArmorIQ token issued.`, summary);
+      const why = rejected
+        ? "the ArmorIQ backend rejected the stored key, local only mode"
+        : "no ArmorIQ backend configured";
+      return toTextResult(`Intent registered: ${plan.steps.length} steps. Plan stored locally (${why}).`, summary);
     }
   );
 
@@ -399,6 +331,17 @@ async function run() {
         bundleRun = null;
       }));
   setInterval(revalidateBundles, BUNDLE_REVALIDATE_MS).unref();
+
+  let keeperRun = null;
+  const tickKeeper = () =>
+    (keeperRun ??= keepSessions(currentConfig())
+      .catch((err) => {
+        process.stderr.write(`[armorcodex-policy] keeper: ${err instanceof Error ? err.message : err}\n`);
+      })
+      .finally(() => {
+        keeperRun = null;
+      }));
+  setInterval(tickKeeper, KEEPER_TICK_MS).unref();
 
   let stopping;
   const shutdown = () => {
