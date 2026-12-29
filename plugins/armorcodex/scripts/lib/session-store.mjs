@@ -1,13 +1,13 @@
-import { appendFile } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { noteOutcome } from "./backend-posture.mjs";
 import { nowEpochSeconds } from "./common.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
-import { PRIVATE_FILE_MODE, ensurePrivateDir, isAlive, readJson, withFileLock, writeJson } from "./fs-store.mjs";
-import { csrgIntentPolicy, extractAllowedActions } from "./intent.mjs";
+import { isAlive, readJson, readNdjsonLines, renameIfExists, withFileLock, writeJson } from "./fs-store.mjs";
+import { extractAllowedActions } from "./intent.mjs";
+import { REVOKE_QUEUE, keeperRequest, queueRevoke } from "./keeper-session.mjs";
 import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
 
-const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
 export const PENDING_DEADLINE_MS = 60_000;
 const NOT_REFUSALS = new Set([402, 408, 429]);
 
@@ -24,17 +24,21 @@ function stamped(state, previous) {
   return since ? { ...state, since } : state;
 }
 
-function withKeeperToken(session) {
+function withKeeperState(session) {
   const state = session.keeper.state;
-  if (state.kind !== "active") return session;
-  return {
-    ...session,
-    intentTokenRaw: JSON.stringify(state.token),
-    plan: state.plan,
-    allowedActions: [...extractAllowedActions(state.plan)],
-    expiresAt: state.token.expiresAt,
-    planCheck: state.token.planCheck ?? null
-  };
+  if (state.kind === "active") {
+    return {
+      ...session,
+      intentTokenRaw: JSON.stringify(state.token),
+      plan: state.plan,
+      allowedActions: [...extractAllowedActions(state.plan)],
+      expiresAt: state.token.expiresAt,
+      planCheck: state.token.planCheck ?? null
+    };
+  }
+  const { expiresAt: _expiresAt, planCheck: _planCheck, ...rest } = session;
+  const plan = state.plan ?? session.plan;
+  return { ...rest, intentTokenRaw: "", ...(plan ? { plan, allowedActions: [...extractAllowedActions(plan)] } : {}) };
 }
 
 export function runtimeSessionStore(config, login) {
@@ -48,13 +52,14 @@ export function runtimeSessionStore(config, login) {
     },
 
     async update(sessionId, expectedGeneration, next) {
+      if (!login) return false;
       let applied = false;
       await updateRuntimeLocked(file, (state) => {
-        const session = state.sessions[sessionId];
-        if (!ours(session) || session.keeper.generation !== expectedGeneration) return;
+        const session = state.sessions[sessionId] ?? {};
+        if ((ours(session) ? session.keeper.generation : 0) !== expectedGeneration) return;
         const moved = next(structuredClone(session.keeper));
-        const keeper = { ...moved, state: stamped(moved.state, session.keeper.state), login, generation: expectedGeneration + 1 };
-        state.sessions[sessionId] = withKeeperToken({ ...session, keeper });
+        const keeper = { ...moved, state: stamped(moved.state, session.keeper?.state), login, generation: expectedGeneration + 1 };
+        state.sessions[sessionId] = { ...withKeeperState({ ...session, keeper }), updatedAt: nowEpochSeconds() };
         applied = true;
       });
       return applied;
@@ -76,57 +81,76 @@ export function runtimeSessionStore(config, login) {
   };
 }
 
-const settledOn = (current, plan, login) =>
-  current?.login === login &&
-  SETTLED.has(current.state?.kind) &&
-  plugin().planHashOf(current.state.plan) === plugin().planHashOf(plan);
+const unexpired = (token) => Number(token?.expiresAt) > nowEpochSeconds();
 
-function keeperFor(current, plan, login, policyHash) {
-  const kept = current?.login === login ? current : undefined;
-  const state = kept?.state;
-  const planHash = plugin().planHashOf(plan);
-  const record = { ...kept, generation: (current?.generation ?? 0) + 1, lastActivityAt: Date.now(), login };
-  const since = state?.kind === "active" ? Date.now() : (state?.since ?? Date.now());
-  if (state?.kind === "active" || state?.kind === "pending_reanchor") {
-    return { ...record, state: { ...plugin().toPendingReanchor(state, plan), since } };
-  }
-  const mint = { policy: csrgIntentPolicy(policyHash) };
-  return { ...record, state: { kind: "pending", plan, planHash, attempts: 0, nextAttemptAt: 0, since, mint } };
-}
-
-async function queueRevoke(config, token, login) {
-  await ensurePrivateDir(config.dataDir);
-  const line = { token, reason: "the session was registered under another login", ...(login ? { login } : {}) };
-  await appendFile(path.join(config.dataDir, "revoke-requests.jsonl"), `${JSON.stringify(line)}\n`, {
-    mode: PRIVATE_FILE_MODE
+async function recordLocalPlan(config, sessionId, plan) {
+  let replaced;
+  await updateRuntimeLocked(config.runtimeFile, (state) => {
+    const { keeper, expiresAt: _expiresAt, planCheck: _planCheck, ...session } = state.sessions[sessionId] ?? {};
+    replaced = keeper;
+    const allowedActions = [...extractAllowedActions(plan)];
+    state.sessions[sessionId] = { ...session, plan, allowedActions, intentTokenRaw: "", updatedAt: nowEpochSeconds() };
   });
+  return replaced;
 }
 
-const unexpired = (state) => Number(state?.token?.expiresAt) > nowEpochSeconds();
+const REGISTER_ATTEMPTS = 3;
+const REPLACED = "armorcodex:session-replaced";
 
 export async function recordPlan(config, sessionId, plan, { login, policyHash }) {
-  let kind = null;
-  await updateRuntimeLocked(config.runtimeFile, async (state) => {
-    const session = state.sessions[sessionId] ?? {};
-    const current = session.keeper;
-    if (login && settledOn(current, plan, login)) {
-      kind = current.state.kind;
-      const keeper = { ...current, lastActivityAt: Date.now() };
-      state.sessions[sessionId] = { ...session, updatedAt: nowEpochSeconds(), keeper };
-      return;
+  if (!login) {
+    const replaced = await recordLocalPlan(config, sessionId, plan);
+    if (unexpired(replaced?.state?.token)) {
+      await queueRevoke(config, replaced.state.token, REPLACED, replaced.login);
     }
-    const keeper = login ? keeperFor(current, plan, login, policyHash) : undefined;
-    kind = keeper?.state.kind ?? null;
-    if (current && current.login !== login && unexpired(current.state)) {
-      await queueRevoke(config, current.state.token, current.login);
+    return null;
+  }
+  const store = runtimeSessionStore(config, login);
+  for (let attempt = 0; attempt < REGISTER_ATTEMPTS; attempt++) {
+    const session = (await loadRuntimeState(config.runtimeFile)).sessions[sessionId];
+    const generation = session?.keeper?.login === login ? session.keeper.generation : 0;
+    const request = keeperRequest(session, plan, { login, policyHash });
+    let replaced;
+    const applied = await store.update(sessionId, generation, (current) => {
+      replaced = current?.login === login ? undefined : current;
+      return request ?? { ...current, lastActivityAt: Date.now() };
+    });
+    if (!applied) continue;
+    if (unexpired(replaced?.state?.token)) {
+      await queueRevoke(config, replaced.state.token, REPLACED, replaced.login);
     }
-    const next = { ...session, plan, allowedActions: [...extractAllowedActions(plan)], intentTokenRaw: "" };
-    delete next.expiresAt;
-    delete next.planCheck;
-    delete next.keeper;
-    state.sessions[sessionId] = { ...next, updatedAt: nowEpochSeconds(), ...(keeper ? { keeper } : {}) };
-  });
-  return kind;
+    return (request ?? session.keeper).state.kind;
+  }
+  throw new Error("the session's keeper record kept changing; register the plan again");
+}
+
+async function takeRevokeClaims(config) {
+  const prefix = `${REVOKE_QUEUE}.taken-`;
+  const claimName = (suffix) => path.join(config.dataDir, `${prefix}${process.pid}-${Date.now()}-${suffix}`);
+  const fresh = claimName("queue");
+  const taken = (await renameIfExists(path.join(config.dataDir, REVOKE_QUEUE), fresh)) ? [fresh] : [];
+  for (const name of await readdir(config.dataDir).catch(() => [])) {
+    const owner = Number(name.slice(prefix.length).split("-")[0]);
+    if (!name.startsWith(prefix) || owner === process.pid || isAlive(owner)) continue;
+    const adopted = claimName(name.slice(prefix.length));
+    if (await renameIfExists(path.join(config.dataDir, name), adopted)) taken.push(adopted);
+  }
+  return taken;
+}
+
+async function sendQueuedRevokes(config, login, edge) {
+  const ctx = { transport: edge.backgroundTransport() };
+  for (const claim of await takeRevokeClaims(config)) {
+    const live = (await readNdjsonLines(claim)).filter((line) => unexpired(line.token));
+    for (const line of live) {
+      if (line.login === login) {
+        await plugin().revoke(ctx, line.token, line.reason, { cascade: false }).catch(() => undefined);
+      } else {
+        await queueRevoke(config, line.token, line.reason, line.login);
+      }
+    }
+    await rm(claim, { force: true });
+  }
 }
 
 const refusedStatus = (error) => {
@@ -172,6 +196,7 @@ export async function keepSessions(config) {
     }
     await settleRefusal(store, sessionId, before, errors);
   }
+  await sendQueuedRevokes(config, login, edge);
 }
 
 export function keeperProblem(keeper, now = Date.now()) {
