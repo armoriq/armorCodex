@@ -170,6 +170,13 @@ export async function settled(h, sessionId) {
   return files;
 }
 
+export async function idle(h) {
+  const root = path.join(h, "data", "usage-live");
+  const dirs = () => (existsSync(root) ? readdirSync(root).map((d) => path.join(root, d)) : []);
+  const busy = (name) => name.includes(".lock") || name.endsWith(".pending");
+  await until(() => !dirs().some((d) => readdirSync(d).some(busy)), "the detached uploads to finish");
+}
+
 export const total = (s) =>
   s.entries.reduce((n, e) => n + e.inputTokens + e.outputTokens + e.cacheReadTokens + e.cacheWriteTokens, 0);
 export const sessionBatches = (b, sessionId) =>

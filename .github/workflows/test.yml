@@ -24,8 +24,14 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install
+        working-directory: plugins/armorcodex
+        run: npm ci --ignore-scripts
+
+      - name: Network fence
+        working-directory: plugins/armorcodex
+        run: npm run lint
+
       - name: Test
         working-directory: plugins/armorcodex
-        run: |
-          npm ci --ignore-scripts
-          npm test
+        run: npm test
