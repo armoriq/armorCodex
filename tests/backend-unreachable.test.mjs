@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { signIn } from "./helpers/login.mjs";
-import { toolCapability } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
+import { noteOutcome, postureOf, toolCapability } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
 import { revalidateBundle } from "../plugins/armorcodex/scripts/lib/v2-decision.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
 
@@ -180,6 +180,48 @@ test("with ARMORCODEX_POLICY_V2=false an outage lets Bash run but a rejected key
   const { decision } = await v2Off("401");
   assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
   assert.match(decision.hookSpecificOutput.permissionDecisionReason, /\(key_rejected\).*login --product armorcodex/);
+});
+
+function datePosture(dataDir, at) {
+  const dir = path.join(dataDir, "posture");
+  for (const name of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, name), at / 1000, at / 1000);
+}
+
+test("a slow call that finishes late does not replace a newer verdict", async (t) => {
+  const { mcpConfig } = await setup(t, "ok");
+  const config = mcpConfig();
+  const now = Date.now();
+  noteOutcome(config, { status: 401 }, now);
+  noteOutcome(config, { status: 503 }, now - 2000);
+  assert.equal(postureOf(config).kind, "key_rejected");
+  noteOutcome(config, { status: 503 }, now + 1);
+  assert.equal(postureOf(config).kind, "unreachable");
+
+  datePosture(config.dataDir, now + 365 * 86_400_000);
+  noteOutcome(config, { status: 200 }, now + 2);
+  assert.equal(postureOf(config).kind, "ok", "a verdict dated in the future does not hold off newer ones");
+});
+
+test("a rejected key is rechecked by a hook 30 seconds later and stays blocked until ArmorIQ accepts it", async (t) => {
+  const { env, dataDir, state, bundleFetches } = await setup(t, "401 with a reason");
+  const rejected = async () =>
+    (await preTool(env, "Bash", { command: "ls" })).decision?.hookSpecificOutput?.permissionDecisionReason ?? "";
+  assert.match(await rejected(), /rejected the stored key/);
+  state.behavior = "ok";
+  assert.match(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 1);
+
+  state.behavior = "503";
+  datePosture(dataDir, Date.now() - 31_000);
+  assert.match(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 2);
+  assert.match(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 2);
+
+  state.behavior = "ok";
+  datePosture(dataDir, Date.now() - 31_000);
+  assert.doesNotMatch(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 3);
 });
 
 test("a client ArmorIQ calls outdated blocks Bash with the update hint", async (t) => {

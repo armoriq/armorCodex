@@ -3,8 +3,15 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
 import { isPlainObject, normalizeToolName } from "./common.mjs";
-import { BACKEND_UNREACHABLE, KEY_REJECTED, noteOutcome, postureOf, unreachableReason } from "./backend-posture.mjs";
-import { edgeFor, plugin } from "./edge.mjs";
+import {
+  BACKEND_UNREACHABLE,
+  KEY_REJECTED,
+  noteOutcome,
+  postureOf,
+  postureRecordedAt,
+  unreachableReason
+} from "./backend-posture.mjs";
+import { edgeFor, keyRejectedError, plugin } from "./edge.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 
 export const VERDICT_RANK = { allow: 0, hold: 1, block: 2 };
@@ -21,6 +28,7 @@ function statusOf(error) {
 }
 
 async function revalidate(config, edge, store, agentId, budget) {
+  const started = Date.now();
   try {
     await store.revalidate(agentId, budget);
   } catch (error) {
@@ -29,10 +37,25 @@ async function revalidate(config, edge, store, agentId, budget) {
       const failureAt = store.read(agentId).lastFailureAt;
       await writeJson(refusalFile(config, edge, agentId), { status, failureAt }).catch(() => {});
     }
-    if (!NO_BUNDLE_STATUSES.has(status) || status === 401) noteOutcome(config, error);
+    if (!NO_BUNDLE_STATUSES.has(status) || status === 401) noteOutcome(config, error, started);
     throw error;
   }
-  noteOutcome(config, { status: 200 });
+  noteOutcome(config, { status: 200 }, started);
+}
+
+export async function recheckRejectedKey(config) {
+  if (postureOf(config)?.kind !== KEY_REJECTED) return;
+  const at = postureRecordedAt(config);
+  if (at !== null && at <= Date.now() && Date.now() - at < HOOK_REFETCH_MS) return;
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") return;
+  const started = Date.now();
+  try {
+    await plugin().bundleStore(edge, config.dataDir).revalidate(config.policyAgentId, "hook");
+    noteOutcome(config, { status: 200 }, started);
+  } catch {
+    noteOutcome(config, keyRejectedError(), started);
+  }
 }
 
 export async function revalidateBundle(config) {

@@ -1,6 +1,7 @@
 import { emitJson } from "./lib/hook-stdout.mjs";
 import { KEY_REJECTED, localOnly, postureOf } from "./lib/backend-posture.mjs";
 import { loadConfig } from "./lib/config.mjs";
+import { recheckRejectedKey } from "./lib/v2-decision.mjs";
 import { denyPermissionRequest, denyPreTool } from "./lib/hook-output.mjs";
 import {
   handlePermissionRequest,
@@ -56,6 +57,7 @@ async function main() {
   const event = typeof input.hook_event_name === "string" ? input.hook_event_name : "";
   currentEvent = event;
   debugLog(config, `hook=${event}`);
+  if (event === "PreToolUse") await recheckRejectedKey(config);
   const posture = postureOf(config)?.kind;
   if (posture === KEY_REJECTED) config = localOnly(config);
   if (MODE_EVENTS.has(event) && config.apiKey && posture !== "unreachable" && !orgModeForced() && !orgModeKnown(config.dataDir)) {
