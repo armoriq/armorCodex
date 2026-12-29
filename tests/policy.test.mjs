@@ -131,7 +131,6 @@ test("handlePreToolUse allows tool when local plan matches (no backend)", async 
       sessions: {
         "local-1": {
           plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
-          allowedActions: ["read"],
           updatedAt: Math.floor(Date.now() / 1000)
         }
       }
@@ -160,7 +159,6 @@ test("handlePreToolUse denies drift when local plan exists (no backend)", async 
       sessions: {
         "local-2": {
           plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
-          allowedActions: ["read"],
           updatedAt: Math.floor(Date.now() / 1000)
         }
       }

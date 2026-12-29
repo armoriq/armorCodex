@@ -4,7 +4,6 @@ import { noteOutcome } from "./backend-posture.mjs";
 import { nowEpochSeconds } from "./common.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 import { isAlive, readJson, readNdjsonLines, renameIfExists, withFileLock, writeJson } from "./fs-store.mjs";
-import { extractAllowedActions } from "./intent.mjs";
 import { REVOKE_QUEUE, keeperRequest, queueRevoke } from "./keeper-session.mjs";
 import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
 
@@ -31,14 +30,13 @@ function withKeeperState(session) {
       ...session,
       intentTokenRaw: JSON.stringify(state.token),
       plan: state.plan,
-      allowedActions: [...extractAllowedActions(state.plan)],
       expiresAt: state.token.expiresAt,
       planCheck: state.token.planCheck ?? null
     };
   }
   const { expiresAt: _expiresAt, planCheck: _planCheck, ...rest } = session;
   const plan = state.plan ?? session.plan;
-  return { ...rest, intentTokenRaw: "", ...(plan ? { plan, allowedActions: [...extractAllowedActions(plan)] } : {}) };
+  return { ...rest, intentTokenRaw: "", ...(plan ? { plan } : {}) };
 }
 
 export function runtimeSessionStore(config, login) {
@@ -88,8 +86,7 @@ async function recordLocalPlan(config, sessionId, plan) {
   await updateRuntimeLocked(config.runtimeFile, (state) => {
     const { keeper, expiresAt: _expiresAt, planCheck: _planCheck, ...session } = state.sessions[sessionId] ?? {};
     replaced = keeper;
-    const allowedActions = [...extractAllowedActions(plan)];
-    state.sessions[sessionId] = { ...session, plan, allowedActions, intentTokenRaw: "", updatedAt: nowEpochSeconds() };
+    state.sessions[sessionId] = { ...session, plan, intentTokenRaw: "", updatedAt: nowEpochSeconds() };
   });
   return replaced;
 }

@@ -1,7 +1,6 @@
 import { isPlainObject, normalizeToolName, nowEpochSeconds, redactSecrets, sanitizeParams } from "./common.mjs";
 import { addPromptContext, blockPrompt, denyPermissionRequest, denyPreTool, withSystemMessage } from "./hook-output.mjs";
 import {
-  checkIntentTokenPlan,
   checkToolAgainstPlan,
   findPlanStepIndices
 } from "./intent.mjs";
@@ -192,22 +191,6 @@ function protectedWriteReason(norm, toolInput, cwd, config) {
   return "";
 }
 
-function readIntentTokenRaw(input, session) {
-  const candidates = [
-    input.intentTokenRaw,
-    input.intent_token_raw,
-    input.intent_token,
-    input.intentToken,
-    session.intentTokenRaw
-  ];
-  for (const value of candidates) {
-    if (typeof value === "string" && value.trim()) {
-      return value.trim();
-    }
-  }
-  return "";
-}
-
 async function monitorInstead(input, config, action, reason, code = null) {
   await rememberWouldBe(config, input, { action, code, reason });
   await recordToolStart(config, input.tool_use_id);
@@ -308,6 +291,19 @@ function matchedStepIndex(plan, toolName, toolInput) {
   if (!plan || typeof plan !== "object") return undefined;
   const { matches, paramMatches } = findPlanStepIndices(plan, toolName, toolInput);
   return paramMatches[0] ?? matches[0];
+}
+
+function planProblem(config, session, toolName, toolInput) {
+  if (!session.plan) {
+    return config.intentRequired
+      ? "ArmorCodex intent plan missing for this session: call register_intent_plan first, then retry the tool"
+      : null;
+  }
+  if (Number.isFinite(session.expiresAt) && nowEpochSeconds() > session.expiresAt) {
+    return "ArmorIQ intent token expired: call register_intent_plan with your current plan to refresh, then retry the tool";
+  }
+  const { allowed, reason } = checkToolAgainstPlan({ plan: session.plan, toolName, toolInput });
+  return allowed ? null : reason;
 }
 
 // ---------------------------------------------------------------------------
@@ -562,7 +558,6 @@ export async function handlePreToolUse(input, config) {
   // --- Intent token verification ---
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = getSession(runtimeState, sessionId) || {};
-  const intentTokenRaw = readIntentTokenRaw(input, session);
   const keeperBlock = toolCapability(toolName) === "read" ? null : keeperBlockReason(session.keeper, toolName);
   if (keeperBlock && shouldDeny(config)) return denyAndAudit(input, config, keeperBlock);
   if (keeperBlock) process.stderr.write(`[armorcodex] monitor mode: ${keeperBlock}; allowing it\n`);
@@ -588,71 +583,10 @@ export async function handlePreToolUse(input, config) {
 
   const planCheckDeny = await enforcePlanCheck(input, config, session.planCheck, policyRecord);
   if (planCheckDeny) return planCheckDeny;
-  let localPlan = session.plan;
-  let localExpiresAt = session.expiresAt;
-  let remoteAllowed = false;
-  let tokenCheckMatched = false;
-
-  // Validate tool against intent token plan
-  if (intentTokenRaw) {
-    const tokenCheck = checkIntentTokenPlan({
-      intentTokenRaw,
-      toolName,
-      toolParams: toolInput
-    });
-    if (tokenCheck.matched) {
-      tokenCheckMatched = true;
-      if (tokenCheck.blockReason) {
-        return denyOrAllow(input, config, tokenCheck.blockReason);
-      }
-      localPlan = tokenCheck.plan || localPlan;
-      remoteAllowed = true;
-    }
-  }
-
-  // --- Expiry check ---
-  if (Number.isFinite(localExpiresAt) && nowEpochSeconds() > localExpiresAt) {
-    const deny = await denyOrAllow(
-      input,
-      config,
-      "ArmorCodex intent token expired — call register_intent_plan with your current plan to refresh, then retry the tool"
-    );
-    if (deny) {
-      return deny;
-    }
-  }
-
-  // --- Local plan enforcement (no backend / no token) ---
-  // When a plan was registered via register_intent_plan but ArmorIQ is not
-  // configured, enforce the plan locally: tool must be in plan, and params
-  // (if declared in step.metadata.inputs) must match.
-  let localPlanMatched = false;
-  if (!intentTokenRaw && localPlan && typeof localPlan === "object") {
-    const localCheck = checkToolAgainstPlan({
-      plan: localPlan,
-      toolName,
-      toolInput
-    });
-    if (localCheck.allowed) {
-      localPlanMatched = true;
-    } else {
-      const deny = await denyOrAllow(input, config, localCheck.reason || "ArmorCodex intent drift");
-      if (deny) {
-        return deny;
-      }
-    }
-  }
-
-  // --- Enforce intent requirement ---
-  if (config.intentRequired && !remoteAllowed && !tokenCheckMatched && !localPlanMatched) {
-    const deny = await denyOrAllow(
-      input,
-      config,
-      "ArmorCodex intent plan missing for this session: call register_intent_plan first, then retry the tool"
-    );
-    if (deny) {
-      return deny;
-    }
+  const unplanned = planProblem(config, session, toolName, toolInput);
+  if (unplanned) {
+    const deny = await denyOrAllow(input, config, unplanned);
+    if (deny) return deny;
   }
 
   // --- Record tool for discovery ---
