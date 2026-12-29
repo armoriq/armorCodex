@@ -18,7 +18,11 @@ export function keeperLogin(config) {
 }
 
 const WAITING = new Set(["pending", "pending_reanchor"]);
-const stamped = (state) => (WAITING.has(state.kind) && !state.since ? { ...state, since: Date.now() } : state);
+function stamped(state, previous) {
+  if (state.kind === "active" || state.since) return state;
+  const since = previous?.since ?? (WAITING.has(state.kind) ? Date.now() : undefined);
+  return since ? { ...state, since } : state;
+}
 
 function withKeeperToken(session) {
   const state = session.keeper.state;
@@ -49,7 +53,7 @@ export function runtimeSessionStore(config, login) {
         const session = state.sessions[sessionId];
         if (!ours(session) || session.keeper.generation !== expectedGeneration) return;
         const moved = next(structuredClone(session.keeper));
-        const keeper = { ...moved, state: stamped(moved.state), login, generation: expectedGeneration + 1 };
+        const keeper = { ...moved, state: stamped(moved.state, session.keeper.state), login, generation: expectedGeneration + 1 };
         state.sessions[sessionId] = withKeeperToken({ ...session, keeper });
         applied = true;
       });
@@ -82,11 +86,12 @@ function keeperFor(current, plan, login, policyHash) {
   const state = kept?.state;
   const planHash = plugin().planHashOf(plan);
   const record = { ...kept, generation: (current?.generation ?? 0) + 1, lastActivityAt: Date.now(), login };
+  const since = state?.kind === "active" ? Date.now() : (state?.since ?? Date.now());
   if (state?.kind === "active" || state?.kind === "pending_reanchor") {
-    return { ...record, state: { ...plugin().toPendingReanchor(state, plan), since: Date.now() } };
+    return { ...record, state: { ...plugin().toPendingReanchor(state, plan), since } };
   }
   const mint = { policy: csrgIntentPolicy(policyHash) };
-  return { ...record, state: { kind: "pending", plan, planHash, attempts: 0, nextAttemptAt: 0, since: Date.now(), mint } };
+  return { ...record, state: { kind: "pending", plan, planHash, attempts: 0, nextAttemptAt: 0, since, mint } };
 }
 
 async function queueRevoke(config, token, login) {

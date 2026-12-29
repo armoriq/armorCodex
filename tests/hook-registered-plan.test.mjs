@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import os from "node:os";
@@ -23,6 +23,11 @@ const PLAN = normalizeIntentPlan({
   steps: [{ action: "Bash" }, { action: "apply_patch" }, { action: "update_plan" }]
 });
 const OTHER_PLAN = normalizeIntentPlan({ goal: "list files", steps: [{ action: "Bash" }] });
+const THIRD_PLAN = normalizeIntentPlan({ goal: "run the tests", steps: [{ action: "Bash" }] });
+const issued = () => ({
+  status: 200,
+  body: { success: true, jwt_token: "jwt-1", plan_id: "plan-1", expires_at: new Date(Date.now() + 3_600_000).toISOString() }
+});
 
 async function setup(t) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "armorcodex-hook-plan-"));
@@ -89,13 +94,37 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     await keepSessions(config);
   };
   const overdue = seed((state) => ({ ...state, since: Date.now() - 61_000 }));
-  const reanchorFails = async (ctx) => {
-    await minted({ status: 200, body: { success: true, jwt_token: "jwt-1", plan_id: "plan-1", expires_at: new Date(Date.now() + 3_600_000).toISOString() } })(ctx);
+  const reanchorFails = (answer, ageFirst) => async (ctx) => {
+    await minted(issued())(ctx);
     assert.equal(await recordPlan(ctx.config, "s1", OTHER_PLAN, { login: ctx.login, policyHash: "" }), "pending_reanchor");
-    ctx.standIn.answer("reanchor", () => ({ status: 503 }));
+    ctx.standIn.answer("reanchor", () => answer);
+    if (ageFirst) await overdue(ctx);
     await keepSessions(ctx.config);
     assert.equal(ctx.standIn.requests.filter((request) => request.route === "reanchor").length, 1);
+    if (!ageFirst) await overdue(ctx);
+  };
+  const reason = async ({ config }) => (await preToolUse(config, "s1"))?.hookSpecificOutput?.permissionDecisionReason ?? null;
+  const notIssued = /has not issued this session's token within 60 s/;
+  const replanned = async (ctx) => {
+    const register = (plan) => recordPlan(ctx.config, "s1", plan, { login: ctx.login, policyHash: "" });
+    ctx.standIn.answer("mint", () => ({ status: 503 }));
+    await keepSessions(ctx.config);
+    assert.equal(await reason(ctx), null);
     await overdue(ctx);
+    assert.match(await reason(ctx), notIssued);
+    assert.equal(await register(OTHER_PLAN), "pending");
+    assert.match(await reason(ctx), notIssued);
+    assert.equal(await register(PLAN), "pending");
+    assert.match(await reason(ctx), notIssued);
+    ctx.standIn.answer("mint", issued);
+    await keepSessions(ctx.config);
+    assert.equal(await reason(ctx), null);
+    assert.equal(await register(THIRD_PLAN), "pending_reanchor");
+  };
+  const replannedAfterRefusal = async (ctx) => {
+    await overdue(ctx);
+    await minted({ status: 400, body: { message: "plan has no steps" } })(ctx);
+    assert.equal(await recordPlan(ctx.config, "s1", OTHER_PLAN, { login: ctx.login, policyHash: "" }), "pending");
   };
   const register = /Register a new plan with register_intent_plan/;
   const ok = /Backend: no failed call recorded/;
@@ -105,7 +134,10 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 400/],
     ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1, /Backend: rejected the stored key \(401\)/],
     ["a 403 with no reason", minted({ status: 403, body: { message: "policy forbids" } }), "pending", null, 1, /Backend: unreachable/],
-    ["a re-anchor that fails past the deadline", reanchorFails, "pending_reanchor", /has not moved this session's token to the new plan within 60 s/, 1, /Intent token: ArmorIQ has not moved/],
+    ["a re-anchor that fails past the deadline", reanchorFails({ status: 503 }), "pending_reanchor", /has not moved this session's token to the new plan within 60 s/, 1, /Intent token: ArmorIQ has not moved/],
+    ["a re-anchor refused past the deadline", reanchorFails({ status: 400, body: { reason: "plan_rejected" } }, true), "pending", notIssued, 1, /Intent token: ArmorIQ has not issued/],
+    ["new plans while the mint is down, then a token", replanned, "pending_reanchor", null, 2, ok],
+    ["a new plan after a refusal past the deadline", replannedAfterRefusal, "pending", notIssued, 1, /Intent token: ArmorIQ has not issued/],
     ["a 422", minted({ status: 422, body: { message: "unknown tool" } }), "refused", /\(HTTP 422: unknown tool\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 422/],
     ["too large to sign", seed(() => ({ kind: "too_large", plan: PLAN, planHash: "h" })), "too_large", /plan because it is too large\. Register/, 0, /Intent token: ArmorIQ cannot sign/],
     ["revoked", seed(() => ({ kind: "revoked", at: 1 })), "revoked", /token was revoked\. Register/, 0, /Intent token: this session's ArmorIQ token was revoked/],
@@ -168,14 +200,15 @@ test("the keeper mints a recorded plan once and PreToolUse enforces the token's 
   assert.match(denied.hookSpecificOutput.permissionDecisionReason, /plan check denied apply_patch \(block:no-edits\)/);
 });
 
-test("a mint that hangs is cut off at the request timeout and the next session still gets its token", async (t) => {
+test("a mint that outlasts the request timeout is cut off and the next session still gets its token", async (t) => {
   const { config, standIn, login } = await setup(t);
   config.timeoutMs = 200;
-  standIn.answer("mint", ({ body }) =>
-    body.context_id === "s-hung"
-      ? { hang: true }
-      : { status: 200, body: { success: true, jwt_token: "jwt-2", plan_id: "plan-2", expires_at: new Date(Date.now() + 3_600_000).toISOString() } }
-  );
+  mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => mock.timers.reset());
+  standIn.answer("mint", ({ body }) => {
+    if (body.context_id === "s-hung") mock.timers.tick(config.timeoutMs);
+    return issued();
+  });
   await recordPlan(config, "s-hung", PLAN, { login, policyHash: "" });
   await recordPlan(config, "s-next", PLAN, { login, policyHash: "" });
   await keepSessions(config);
