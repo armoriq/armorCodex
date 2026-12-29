@@ -892,7 +892,8 @@ function policyServerEnvNames() {
   const names = new Set();
   const queue = [
     new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url),
-    new URL("../plugins/armorcodex/node_modules/@armoriq/sdk/dist/debug.js", import.meta.url)
+    new URL("../plugins/armorcodex/node_modules/@armoriq/sdk/dist/debug.js", import.meta.url),
+    new URL("../plugins/armorcodex/node_modules/@armoriq/sdk/dist/endpoints.js", import.meta.url)
   ];
   while (queue.length) {
     const file = queue.pop();

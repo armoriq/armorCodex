@@ -5,6 +5,8 @@
       "args": ["./scripts/bootstrap.mjs", "mcp"],
       "env_vars": [
         "ARMORIQ_ENV",
+        "ARMORIQ_PROXY_URL",
+        "ARMORIQ_CSRG_URL",
         "ARMORIQ_ORG_MODE",
         "ARMORIQ_SIGNIN_REMINDER_DISABLED",
         "ARMORIQ_USAGE_PING_DISABLED",
