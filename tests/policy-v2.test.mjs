@@ -109,12 +109,12 @@ async function ageBundle(dataDir, ms) {
   await writeFile(file, JSON.stringify({ ...saved, confirmedAt: saved.confirmedAt - ms }));
 }
 
-test("a hook refetches the bundle with its ETag only once it is over 300 seconds old", async (t) => {
+test("a hook refetches the bundle with its ETag only once it is over 30 seconds old or dated in the future", async (t) => {
   const server = await edges(t, LIVE);
   const cfg = await config(server);
 
   await decideV2(cfg, "Bash", { command: "ls" });
-  await ageBundle(cfg.dataDir, 299_000);
+  await ageBundle(cfg.dataDir, 29_000);
   await decideV2(cfg, "Bash", { command: "ls" });
   assert.equal(server.requests.length, 1);
 
@@ -123,6 +123,10 @@ test("a hook refetches the bundle with its ETag only once it is over 300 seconds
   assert.equal(server.requests.length, 2);
   assert.equal(server.requests[1].headers["if-none-match"], ETAG);
   assert.equal(decision.verdict, "block", "a 304 keeps the cached policy");
+
+  await ageBundle(cfg.dataDir, -365 * 86_400_000);
+  await decideV2(cfg, "apply_patch", {});
+  assert.equal(server.requests.length, 3, "a bundle confirmed in the future is not trusted as fresh");
 });
 
 test("a bundle the policy server revalidated is read by hooks without a request of their own", async (t) => {
@@ -178,6 +182,8 @@ test("no applicable v2 policy falls back to the local file, also between refetch
     const decision = await decideV2(cfg, "apply_patch", {});
     assert.equal(decision?.verdict, "block", `a cached floor still blocks after a ${status}`);
     assert.equal(decision.policyName, "codex-floor");
+    await ageBundle(cfg.dataDir, 61_000);
+    assert.equal(await decideV2(cfg, "apply_patch", {}), null, `a ${status} over a minute old falls back like a missing bundle`);
   }
 });
 
@@ -187,7 +193,7 @@ test("a backend error with no cached bundle blocks, and the next hook does not w
   for (let call = 0; call < 2; call++) {
     const decision = await decideV2(cfg, "apply_patch", {});
     assert.equal(decision.verdict, "block");
-    assert.match(decision.reason, /policy-bundle-unavailable/);
+    assert.match(decision.reason, /backend_unreachable/);
   }
   assert.equal(server.requests.length, 1);
 });
@@ -341,7 +347,7 @@ test("a held call without a signed plan is stopped with the way to attach one", 
   const server = await edges(t, bundle, handler);
   const out = await handlePreToolUse(heldBash("s-noplan"), await config(server, { userEmail: "dev@acme.test" }));
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /holds Bash for approval.*register_intent_plan/);
-  assert.equal(calls.filter((c) => c.route !== "/iap/validate-key").length, 0);
+  assert.equal(calls.length, 0);
 });
 
 test("a held call files one approval request, and its retry runs once the workspace approved it", async (t) => {
@@ -503,10 +509,10 @@ test("a shadow document that fails to evaluate is skipped, not enforced", async 
   assert.deepEqual(decision.shadow, []);
 });
 
-test("ARMORCODEX_POLICY_V2=false turns organization policy off without a request", async (t) => {
+test("ARMORCODEX_POLICY_V2=false ignores the org policy it still fetches to check the key", async (t) => {
   const server = await edges(t, LIVE);
   assert.equal(await decideV2(await config(server, { policyV2Enabled: false }), "apply_patch", {}), null);
-  assert.equal(server.requests.length, 0);
+  assert.equal(server.requests.length, 1);
 });
 
 test("a workspace files floor applies to direct files and literal shell operands", async (t) => {

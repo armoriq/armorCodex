@@ -16,16 +16,14 @@ import { handleArmorPolicyCommand, isArmorPolicyCommand } from "./armor-policy-c
 import { fitAuditRow } from "./audit-row.mjs";
 import { appendAudit, queuedAuditRows } from "./edge.mjs";
 import {
-  BACKEND_UNREACHABLE,
-  backendPosture,
   formatArmorStatus,
   isStatusCommand,
   KEY_REJECTED,
   keyRejectedNote,
-  keyRejectedReason,
   localOnly,
-  toolCapability,
-  unreachableReason
+  postureBlock,
+  postureOf,
+  toolCapability
 } from "./backend-posture.mjs";
 import { appendNdjsonLine, readJson, writePrivateFile } from "./fs-store.mjs";
 import { readFile, unlink } from "node:fs/promises";
@@ -228,6 +226,15 @@ function denyOrAllow(input, config, reason) {
   return shouldDeny(config) ? denyAndAudit(input, config, reason) : null;
 }
 
+async function postureGate(input, config, toolName) {
+  const block = postureBlock(config, toolName);
+  if (!block) return { config, blocked: false };
+  const gated = block.code === KEY_REJECTED ? localOnly(config) : config;
+  if (shouldDeny(gated)) return { deny: await denyAndAudit(input, gated, block.reason, block.code), config: gated, blocked: true };
+  process.stderr.write(`[armorcodex] monitor mode: ${block.reason}; allowing it\n`);
+  return { config: gated, blocked: true };
+}
+
 async function decideV2OrBlock(config, toolName, toolInput, workspace) {
   try {
     return await decideV2(config, toolName, toolInput, workspace);
@@ -322,9 +329,9 @@ export function sessionBanner(config, { unreadable = false, posture = null, mode
     notes.push("ArmorIQ has not confirmed this workspace's mode, so ArmorCodex enforces the policy until it answers");
   }
   if (posture === "unreachable" && enforcing) {
-    notes.push("The ArmorIQ backend is not answering: every tool call except ArmorCodex's own tools is blocked until it answers");
+    notes.push("The ArmorIQ backend is not answering: Bash, apply_patch and MCP calls are blocked once the cached org policy is over a minute old");
   }
-  if (config.keyRejected || posture === "signed_out") {
+  if (config.keyRejected || posture === KEY_REJECTED) {
     notes.push(keyRejectedNote(config.backendEndpoint));
   } else if (!config.apiKey) {
     notes.push(`Not signed in to ArmorIQ: ${LOCAL_ONLY_SCOPE}`);
@@ -358,9 +365,9 @@ export async function handleSessionStart(input, config, updateOptions = {}) {
   // reads as an instruction to run the install command mid-session.
   const update = await autoUpdate(config, updateOptions);
   const { unreadable } = config.policyFile ? await loadPolicyState(config.policyFile) : {};
-  const posture = config.apiKey ? await backendPosture(config) : null;
+  const posture = postureOf(config)?.kind ?? null;
   const modeUnconfirmed =
-    Boolean(config.apiKey) && posture !== "signed_out" && !orgModeForced() && !orgModeKnown(config.dataDir);
+    Boolean(config.apiKey) && posture !== KEY_REJECTED && !orgModeForced() && !orgModeKnown(config.dataDir);
   const banner = sessionBanner(config, { unreadable, posture, modeUnconfirmed });
   return withSystemMessage(
     addPromptContext(banner, "SessionStart"),
@@ -380,7 +387,7 @@ export async function handleUserPromptSubmit(input, config) {
   }
 
   if (isStatusCommand(prompt)) {
-    return blockPrompt(await formatArmorStatus(config, { queuedRows: queuedAuditRows(config) }));
+    return blockPrompt(formatArmorStatus(config, { queuedRows: queuedAuditRows(config) }));
   }
 
   // --- Structured /armor policy commands (staged proposal -> confirm) ---
@@ -497,22 +504,9 @@ export async function handlePreToolUse(input, config) {
   const protectedWrite = protectedWriteReason(norm, input.tool_input, cwd, config);
   if (protectedWrite) return blockAndAudit(input, config, protectedWrite);
 
-  // Reads run while the backend is down; every other capability, the web tools
-  // whitelisted below included, waits on the backend posture first.
-  const capability = toolCapability(toolName);
-  if (capability !== "read") {
-    const posture = config.keyRejected ? "signed_out" : await backendPosture(config);
-    if (posture === "unreachable") {
-      const reason = unreachableReason(toolName, capability);
-      if (shouldDeny(config)) return denyAndAudit(input, config, reason, BACKEND_UNREACHABLE);
-      process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
-    } else if (posture === "signed_out") {
-      config = localOnly(config);
-      const reason = keyRejectedReason(toolName, config.backendEndpoint);
-      if (shouldDeny(config)) return denyAndAudit(input, config, reason, KEY_REJECTED);
-      process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
-    }
-  }
+  const gate = await postureGate(input, config, toolName);
+  if (gate.deny) return gate.deny;
+  config = gate.config;
 
   // --- Whitelist: Codex introspection / coordination tools that have
   //     no side effects on user files or systems. Blocking these makes the
@@ -570,6 +564,12 @@ export async function handlePreToolUse(input, config) {
 
   // --- Policy: org v2 bundle and local armor.policy.v1, strictest wins ---
   const { policyState, decision } = await decidePolicy(input, config, toolName, toolInput);
+  if (!gate.blocked) {
+    const late = await postureGate(input, config, toolName);
+    if (late.deny) return late.deny;
+    config = late.config;
+  }
+  if (decision.code && shouldDeny(config)) return denyAndAudit(input, config, decision.reason, decision.code);
   let policyRecord = decision.record;
   await savePolicyRecord(config, input.tool_use_id, policyRecord);
 
@@ -590,9 +590,9 @@ export async function handlePreToolUse(input, config) {
       const reason = policyState.unreadable ? POLICY_UNREADABLE_NOTICE : decision.reason;
       return denyAndAudit(input, config, reason || "ArmorCodex policy denied");
     }
-    const reason = v2BlockReason(toolName, decision);
+    const reason = decision.code ? decision.reason : v2BlockReason(toolName, decision);
     // The local file has always blocked in monitor mode too; v2 sharing the verdict does not change that.
-    if (shouldDeny(config) || decision.localBlocks) return denyAndAudit(input, config, reason);
+    if (shouldDeny(config) || decision.localBlocks) return denyAndAudit(input, config, reason, decision.code ?? reason);
     process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
     policyRecord = await recordUnenforced(input, config, policyRecord, "block", reason);
   }

@@ -6,7 +6,8 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { auditDrainer, auditPosture, auditQueueFor } from "../plugins/armorcodex/scripts/lib/audit-drain.mjs";
+import { auditDrainer, auditQueueFor, noteAuditOutcome } from "../plugins/armorcodex/scripts/lib/audit-drain.mjs";
+import { postureOf } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
 import { appendAudit, queuedAuditRows } from "../plugins/armorcodex/scripts/lib/edge.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
 import { signIn } from "./helpers/login.mjs";
@@ -125,22 +126,19 @@ test("a backend that defers every row gets one request per tick, not a busy loop
 
 for (const [name, answer, posture] of [
   ["a sent batch", { status: 200, body: {} }, "ok"],
-  ["a rejected key", { status: 401, body: { code: "key_rejected" } }, "signed_out"],
-  ["an exhausted quota", { status: 402, body: {} }, null],
-  ["an outdated client", { status: 403, body: { code: "client_outdated" } }, null],
+  ["a rejected key", { status: 401, body: { code: "key_rejected" } }, "key_rejected"],
+  ["a 401 without a code", { status: 401, body: {} }, "key_rejected"],
+  ["an exhausted quota", { status: 402, body: {} }, "quota_exhausted"],
+  ["an outdated client", { status: 403, body: { code: "client_outdated" } }, "outdated"],
   ["a gateway that is down", { status: 503, body: {} }, "unreachable"]
 ]) {
-  test(`the drain records ${posture ?? "no"} posture for ${name}`, async (t) => {
+  test(`the drain records ${posture} posture for ${name}`, async (t) => {
     const { standIn, config } = await setup(t);
     standIn.answer("audit", () => answer);
     appendAudit(config, { tool: "Bash", status: "success" });
-    const postures = [];
-    const drainer = auditDrainer({
-      queueFor: () => auditQueueFor(config),
-      noteOutcome: (_login, outcome) => postures.push(auditPosture(outcome))
-    });
+    const drainer = auditDrainer({ queueFor: () => auditQueueFor(config), noteOutcome: noteAuditOutcome });
     await drainer.tick();
-    assert.equal(postures[0], posture);
+    assert.equal(postureOf(config)?.kind, posture);
   });
 }
 

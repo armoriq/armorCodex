@@ -20,7 +20,7 @@ const BUNDLE = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-bundle-armo
 const FLOOR_HOLD = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-v2-floor-bash-hold.json", import.meta.url), "utf8"));
 const HOLD_BASH_BUNDLE = { ...BUNDLE, agents: [{ ...BUNDLE.agents[0], policies: [FLOOR_HOLD] }] };
 
-function startBackend(answer, { keyStatus = 200, profileStatus = 200 } = {}) {
+function startBackend(answer, { profileStatus = 200 } = {}) {
   const state = { profileHeaders: [], paths: [], profileStatus };
   const server = http.createServer((req, res) => {
     req.resume();
@@ -31,9 +31,7 @@ function startBackend(answer, { keyStatus = 200, profileStatus = 200 } = {}) {
       const [status, body] =
         route === "/policies/profiles/active"
           ? [state.profileStatus, { version: 1, policy: null, ...answer }]
-          : route === "/iap/validate-key"
-            ? [keyStatus, { userId: "user-login" }]
-            : [200, { written: 1, failures: [] }];
+          : [200, { written: 1, failures: [] }];
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });
@@ -43,12 +41,14 @@ function startBackend(answer, { keyStatus = 200, profileStatus = 200 } = {}) {
   );
 }
 
-async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = null, bundle = null, ...backendOptions } = {}) {
+async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = null, bundle = null, keyRejected = false, ...backendOptions } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-orgmonitor-"));
   const dataDir = path.join(home, "data");
   const backend = await startBackend(answer, backendOptions);
   const proxy = await startStandIn();
-  proxy.answer("policyBundle", () => (bundle ? { status: 200, body: bundle } : { status: 404 }));
+  proxy.answer("policyBundle", () =>
+    keyRejected ? { status: 401, body: { code: "key_rejected" } } : bundle ? { status: 200, body: bundle } : { status: 404 }
+  );
   t.after(async () => {
     backend.server.closeAllConnections();
     backend.server.close();
@@ -143,7 +143,7 @@ for (const [name, answer, extraEnv] of [
 }
 
 test("a key the backend rejects blocks the call and names the login command, even in a Quiet workspace", async (t) => {
-  const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyStatus: 401 });
+  const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyRejected: true });
   const { pre } = await session(env);
   assert.equal(pre?.hookSpecificOutput?.permissionDecision, "deny");
   assert.match(pre.hookSpecificOutput.permissionDecisionReason, /rejected the stored key.* login --product armorcodex --backend /);
@@ -224,7 +224,7 @@ test("each local switch that turns enforcement down is reported on the call's au
 });
 
 test("a key the backend rejects denies a write when workspace mode was Quiet", async (t) => {
-  const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyStatus: 401 });
+  const { env } = await setup(t, { enforcementMode: "shadow", monitorNotices: false }, {}, { keyRejected: true });
   await hook(env, { hook_event_name: "SessionStart", source: "startup" });
   const pre = await hook(env, {
     hook_event_name: "PreToolUse",

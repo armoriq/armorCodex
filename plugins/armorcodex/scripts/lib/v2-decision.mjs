@@ -3,13 +3,21 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { shellPathOperands } from "./shell-guard.mjs";
 import { isPlainObject, normalizeToolName } from "./common.mjs";
-import { classifyStatus, recordBackendOutcome } from "./backend-posture.mjs";
-import { edgeFor, plugin } from "./edge.mjs";
+import {
+  BACKEND_UNREACHABLE,
+  KEY_REJECTED,
+  noteOutcome,
+  postureOf,
+  postureRecordedAt,
+  unreachableReason
+} from "./backend-posture.mjs";
+import { edgeFor, keyRejectedError, plugin } from "./edge.mjs";
 import { appendNdjsonLine, readJson, writeJson } from "./fs-store.mjs";
 
 export const VERDICT_RANK = { allow: 0, hold: 1, block: 2 };
 const NO_BUNDLE_STATUSES = new Set([401, 403, 404]);
 const REVIEW_RULE = "mcp_server.review_required";
+const HOOK_REFETCH_MS = 30_000;
 
 const refusalFile = (config, edge, agentId) =>
   path.join(config.dataDir, "bundle-refusals", edge.loginTag, `${encodeURIComponent(agentId)}.json`);
@@ -20,30 +28,51 @@ function statusOf(error) {
 }
 
 async function revalidate(config, edge, store, agentId, budget) {
+  const started = Date.now();
   try {
     await store.revalidate(agentId, budget);
   } catch (error) {
     const status = statusOf(error);
-    if (status === undefined) await recordBackendOutcome(config, "unreachable");
-    else if (status === 401 || status >= 500) await recordBackendOutcome(config, classifyStatus(status));
     if (NO_BUNDLE_STATUSES.has(status)) {
       const failureAt = store.read(agentId).lastFailureAt;
       await writeJson(refusalFile(config, edge, agentId), { status, failureAt }).catch(() => {});
     }
+    if (!NO_BUNDLE_STATUSES.has(status) || status === 401) noteOutcome(config, error, started);
     throw error;
   }
-  await recordBackendOutcome(config, "ok");
+  noteOutcome(config, { status: 200 }, started);
+}
+
+export async function recheckRejectedKey(config) {
+  if (postureOf(config)?.kind !== KEY_REJECTED) return;
+  const at = postureRecordedAt(config);
+  if (at !== null && at <= Date.now() && Date.now() - at < HOOK_REFETCH_MS) return;
+  const edge = edgeFor(config, { inProcessHook: true });
+  if (edge.kind !== "ready") return;
+  const started = Date.now();
+  try {
+    await plugin().bundleStore(edge, config.dataDir).revalidate(config.policyAgentId, "hook");
+    noteOutcome(config, { status: 200 }, started);
+  } catch {
+    noteOutcome(config, keyRejectedError(), started);
+  }
 }
 
 export async function revalidateBundle(config) {
-  if (config.policyV2Enabled === false) return;
+  if (config.policyV2Enabled === false && postureOf(config)?.kind !== KEY_REJECTED) return;
   const edge = edgeFor(config, { inProcessHook: false });
   if (edge.kind !== "ready") return;
   await revalidate(config, edge, plugin().bundleStore(edge, config.dataDir), config.policyAgentId, "background");
 }
 
-async function refusedNow(config, edge, agentId, read) {
-  if (read.status !== "missing" || read.lastFailureAt === null) return false;
+function fetchInHook(store, read) {
+  if (store.shouldFetchInHook(read)) return true;
+  const failedRecently = read.lastFailureAt !== null && Date.now() - read.lastFailureAt < plugin().BUNDLE_TIMING.unreachableHold;
+  return (read.ageMs > HOOK_REFETCH_MS || read.ageMs < 0) && !failedRecently;
+}
+
+async function refusedNow(config, edge, store, agentId, read) {
+  if (read.lastFailureAt === null || (read.status === "cached" && !store.writesBlocked(read))) return false;
   const refused = await readJson(refusalFile(config, edge, agentId), null);
   return refused?.failureAt === read.lastFailureAt;
 }
@@ -77,18 +106,22 @@ function asVerdict({ action, reason, source, shadow, fallback }) {
 }
 
 export async function decideV2(config, toolName, toolArgs, workspace) {
-  if (config.policyV2Enabled === false || !config.apiKey || !config.backendEndpoint) return null;
+  if (!config.apiKey || !config.backendEndpoint) return null;
   const edge = edgeFor(config, { inProcessHook: true });
   if (edge.kind !== "ready") return null;
   const store = plugin().bundleStore(edge, config.dataDir);
   const agentId = config.policyAgentId;
   let read = store.read(agentId);
-  if (store.shouldFetchInHook(read)) {
+  if (fetchInHook(store, read)) {
     await revalidate(config, edge, store, agentId, "hook").catch(() => {});
     read = store.read(agentId);
   }
-  if (await refusedNow(config, edge, agentId, read)) return null;
+  if (config.policyV2Enabled === false) return null;
+  if (await refusedNow(config, edge, store, agentId, read)) return null;
   if (read.status === "missing" || store.writesBlocked(read)) {
+    if (postureOf(config)?.kind === "unreachable") {
+      return { verdict: "block", code: BACKEND_UNREACHABLE, reason: unreachableReason(toolName) };
+    }
     return {
       verdict: "block",
       reason: "policy-bundle-unavailable: the ArmorIQ policy bundle could not be loaded"

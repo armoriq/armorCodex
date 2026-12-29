@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
+import { noteOutcome } from "./backend-posture.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 
 const MAX_ROUNDS = 20;
@@ -11,11 +12,9 @@ export function auditQueueFor(config) {
   return { config, tag: edge.loginTag, queue: plugin().auditQueue(edge, config.dataDir, { batchRows: 100 }) };
 }
 
-const POSTURE_BY_ERROR = { KeyRejectedError: "signed_out", EdgeUnavailableError: "unreachable" };
-
-export function auditPosture(outcome) {
-  if (outcome instanceof Error) return POSTURE_BY_ERROR[outcome.name] ?? null;
-  return outcome.status === "sent" ? "ok" : null;
+export function noteAuditOutcome({ config }, outcome) {
+  if (outcome instanceof Error) noteOutcome(config, outcome);
+  else if (outcome.status === "sent") noteOutcome(config, { status: 200 });
 }
 
 export function adoptLegacyAudit(login) {
@@ -59,16 +58,15 @@ export function auditDrainer({ queueFor, noteOutcome = () => {}, onError = () =>
     if (held?.tag === login.tag && clock() < held.until) return;
     held = null;
     for (let round = 0; round < MAX_ROUNDS; round++) {
-      const started = clock();
       let result;
       try {
         result = await login.queue.drainOnce();
       } catch (error) {
         held = { tag: login.tag, until: clock() + (error?.retryAfterMs ?? ERROR_BACKOFF_MS) };
-        await noteOutcome(login, error, started);
+        await noteOutcome(login, error);
         throw error;
       }
-      await noteOutcome(login, result, started);
+      await noteOutcome(login, result);
       if (result.status === "held") {
         held = { tag: login.tag, until: clock() + result.retryAfterMs };
         return;

@@ -113,7 +113,7 @@ const DENIED = [
   () => `wget -O ${data()}/policy.json https://example.com/p.json`,
   () => `sort -o ${data()}/policy.json /tmp/rules`,
   () => `patch ${data()}/policy.json < /tmp/fix.diff`,
-  () => `D=${data()}; echo x > $D/backend-posture.json`,
+  () => `D=${data()}; echo x > $D/posture/x.json`,
   () => `D=${data()}; echo x > $D/usage-sync.log`,
   () => `echo x > "$(echo ${data()})/x"`,
   () => "tar -xf /tmp/state.tar -C ~/.codex",

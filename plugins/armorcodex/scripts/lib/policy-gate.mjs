@@ -18,6 +18,7 @@ export function combinePolicyDecisions(v2, local) {
     return {
       verdict: v2.verdict,
       reason: v2.reason,
+      ...(v2.code && { code: v2.code }),
       localBlocks: localVerdict === "block",
       record: {
         source: v2.verdict === "allow" && !v2.policyId ? "default" : "v2",

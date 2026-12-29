@@ -614,7 +614,6 @@ for (const [label, event, input, output] of [
   ...[
     "Plan rejected: steps: Required",
     "Plan rejected: this Codex version sends no session id with MCP calls. Update Codex to 0.162 or later.",
-    "Plan rejected (backend_unreachable): the ArmorIQ backend did not answer, so no token was issued.",
     "Plan rejected: the ArmorIQ token request failed (boom). Nothing was stored; register the plan again.",
   ].map((text) => [
     `the refusal "${text.slice(0, 30)}"`,

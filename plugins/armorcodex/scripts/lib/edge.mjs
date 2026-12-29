@@ -11,6 +11,11 @@ export function plugin() {
   return pluginModule;
 }
 
+export function keyRejectedError() {
+  const exceptions = path.join(path.dirname(require.resolve("@armoriq/sdk-next/plugin")), "..", "exceptions.js");
+  return new (require(exceptions).KeyRejectedError)();
+}
+
 const edges = new Map();
 
 export function edgeFor(config, { inProcessHook }) {
