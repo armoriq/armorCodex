@@ -87,6 +87,17 @@ BOOTSTRAP_PATH="${PLUGIN_PATH}/scripts/bootstrap.mjs"
 
 MARK_BEGIN="# >>> ArmorCodex managed block (do not edit manually) >>>"
 MARK_END="# <<< ArmorCodex managed block <<<"
+MCP_ENV_VARS=(
+  ARMORIQ_ENV ARMORIQ_PROXY_URL ARMORIQ_CSRG_URL ARMORIQ_ORG_MODE ARMORIQ_SIGNIN_REMINDER_DISABLED ARMORIQ_USAGE_PING_DISABLED DO_NOT_TRACK
+  ARMORCODEX_MODE ARMORCODEX_USE_PRODUCTION ARMORCODEX_BACKEND_ENDPOINT BACKEND_ENDPOINT ARMORCODEX_PROXY_ENDPOINT ARMORCODEX_IAP_ENDPOINT
+  ARMORCODEX_DATA_DIR ARMORCODEX_POLICY_FILE ARMORCODEX_RUNTIME_FILE ARMORCODEX_TIMEOUT_MS
+  ARMORCODEX_OBSERVABILITY_DISABLED ARMORCODEX_USAGE_SYNC_DISABLED ARMORCODEX_VALIDITY_SECONDS ARMORCODEX_LLM_ID
+  ARMORCODEX_MCP_NAME ARMORCODEX_AGENT_ID ARMORCODEX_POLICY_AGENT ARMORCODEX_POLICY_V2 ARMORCODEX_CONTEXT_ID
+  ARMORCODEX_INTENT_REQUIRED ARMORCODEX_INTENT_URL ARMORCODEX_POLICY_UPDATE_ENABLED ARMORCODEX_MCP_DENY_BY_DEFAULT
+  ARMORCODEX_POLICY_UPDATE_ALLOWLIST ARMORCODEX_CONTEXT_HINTS_ENABLED ARMORCODEX_AUDIT_ENABLED
+  ARMORCODEX_PLANNING_ENABLED ARMORCODEX_MAX_PARAM_CHARS ARMORCODEX_MAX_PARAM_DEPTH ARMORCODEX_MAX_PARAM_KEYS
+  ARMORCODEX_MAX_PARAM_ITEMS ARMORCODEX_DEBUG ARMORIQ_DEBUG
+)
 
 DO_UNINSTALL=0
 HAD_INSTALL=0
@@ -307,6 +318,16 @@ strip_managed_block() {
   mv "${file}.armorcodex.tmp" "${file}"
 }
 
+managed_env_vars() {
+  local file="$1"
+  [[ -f "${file}" ]] || return 0
+  awk -v b="${MARK_BEGIN}" -v e="${MARK_END}" '
+    $0 == b { inside=1; next }
+    $0 == e { inside=0; next }
+    inside && /^[[:space:]]*env_vars[[:space:]]*=/ { sub(/^[^=]*=[[:space:]]*/, ""); print }
+  ' "${file}" | grep -oE '"[^"]*"|\{[^}]*\}' || true
+}
+
 upsert_managed_block() {
   local file="$1"
   local snippet="$2"
@@ -450,12 +471,18 @@ ensure_config_toml() {
   # + dashboard visibility).
   # Managed block holds only the ArmorCodex MCP server table (unique to us,
   # safe to replace idempotently on re-run).
-  local snippet
+  local snippet entries name
+  entries="$(managed_env_vars "${CONFIG_TOML}")"
+  for name in "${MCP_ENV_VARS[@]}"; do
+    printf '%s\n' "${entries}" | grep -qxF "\"${name}\"" || entries="${entries:+${entries}
+}\"${name}\""
+  done
   snippet="$(cat <<EOF
 [mcp_servers.armorcodex-policy]
 command = "node"
 args = ["${BOOTSTRAP_PATH}", "mcp"]
 env = { ARMORCODEX_USE_SDK_INTENT = "true" }
+env_vars = [$(printf '%s\n' "${entries}" | awk 'NR > 1 { printf ", " } { printf "%s", $0 }')]
 EOF
   )"
   upsert_managed_block "${CONFIG_TOML}" "${snippet}"
