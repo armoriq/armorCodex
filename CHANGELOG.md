@@ -4,12 +4,27 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+### Changed
+- ArmorCodex depends on `@armoriq/sdk` ^1.1.1 and reaches ArmorIQ only through `@armoriq/sdk/plugin`. SDK 0.8 is gone (#374, #391, #392).
+- `register_intent_plan` records the plan and returns at once. The policy MCP server's keeper mints, refreshes and re-anchors the intent token, and SessionEnd revokes it. In enforce mode a planned call is denied when ArmorIQ refuses the mint or does not answer within `ARMORCODEX_TIMEOUT_MS` (#379, #380).
+- Hooks queue audit rows per login and the policy MCP server sends them every 5 s and on shutdown. Rows 0.3.11 left unsent are sent once on the first start, and the old audit log files are removed (#375, #376).
+- The org policy bundle is cached per login and refreshed every 30 s. A 403 or 404 keeps the cached bundle deciding. With no bundle, or a bundle over 60 s old after a failed contact, Bash, apply_patch and MCP calls are blocked (#377).
+- Key status comes from real call outcomes instead of the `/iap/validate-key` probe and is kept per login. Every 401 marks the key rejected, rechecked after 30 s. `/armor status` sends no request (#378).
+- A call held by org policy is decided by one `/v1/check`. A retry reuses the approval request it already filed (#386).
+- The workspace mode in `org-mode.json` belongs to the login that read it and is read again after a switch of key or backend (#387).
+- Usage, turn latency, workspace mode, key owner and the install ping use the SDK routes (#387, #388, #390).
+- The Stop hook hands the turn's telemetry to a detached process, so Stop no longer waits on the export (#389).
+- The installer lists the ArmorIQ variables in `env_vars` for the policy MCP server, and `plugins/armorcodex/.mcp.json` carries the same list, so Codex 0.180 and later pass `ARMORIQ_ENV` and the endpoint overrides to it (#393).
+
 ### Removed
-- The ARMORCODEX_INTENT_URL custom mint endpoint. Intent tokens now come from ArmorIQ through the SDK keeper in the policy MCP server. The setting is ignored, and the policy server prints a warning to stderr at start when it is set.
+- `ARMORCODEX_INTENT_URL`. Tokens come from the keeper; the policy server warns on stderr when it is set (#387).
+- `ARMORCODEX_VERIFY_SSL`. SDK 1.1 has no switch to turn off TLS verification (#388).
+- The bare `PROXY_ENDPOINT` and `IAP_ENDPOINT` names. Setting one without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL` is an error: enforce mode denies every tool call and rejects `register_intent_plan` until it is unset or renamed, and each hook prints one stderr line naming the variable to rename. `ARMORCODEX_PROXY_ENDPOINT` and `ARMORCODEX_IAP_ENDPOINT` still work (#391).
 
 ### Fixed
-- `ARMORCODEX_IAP_ENDPOINT` sets the IAP that mints intent tokens again. After the move to `@armoriq/sdk` 1.1 it was ignored, so tokens were minted by the IAP paired with the backend (production `https://iap.armoriq.ai` by default) instead of the configured one.
-- A bare `PROXY_ENDPOINT` or `IAP_ENDPOINT` without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL` still stops ArmorCodex from reaching ArmorIQ, so enforce mode denies every tool call and rejects `register_intent_plan` until the variable is unset or renamed. Each hook now prints one stderr line that names the variable to rename, in place of the separate workspace mode and audit row errors that repeated the same cause.
+- Two hooks saving `runtime.json` at once no longer drop each other's changes, and a lock left by a killed hook no longer stalls every hook (#373).
 
 ## [0.3.11] - 2026-12-16
 
