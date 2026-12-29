@@ -69,13 +69,14 @@ test("a registration without Codex's session id is rejected and stores nothing",
 
 test("a plan with steps and no goal registers, with the goal derived from the steps", async () => {
   const rows = [
-    [{ steps: [{ action: "Write", description: "write notes.txt" }, { action: "Bash", description: " " }] }, "write notes.txt; Bash", 2],
-    [{ steps: JSON.stringify([{ tool: "Bash", rationale: "list files" }]) }, "list files", 1]
+    [{ steps: [{ action: "Write", description: "write notes.txt" }, { action: "Bash", description: " " }] }, "write notes.txt; Bash", ["Write", "Bash"]],
+    [{ steps: JSON.stringify([{ tool: "Bash", rationale: "list files" }]) }, "list files", ["Bash"]]
   ];
   await withServer(async ({ register, recorded }) => {
-    for (const [args, goal, steps] of rows) {
-      assert.match(await register({ sessionId: "sess-goal" }, args), new RegExp(`Intent registered: ${steps} steps\\.`));
+    for (const [args, goal, actions] of rows) {
+      assert.match(await register({ sessionId: "sess-goal" }, args), new RegExp(`Intent registered: ${actions.length} steps\\.`));
       assert.equal(recorded("sess-goal").metadata.goal, goal);
+      assert.deepEqual(recorded("sess-goal").steps.map((step) => step.action), actions);
     }
   });
 });

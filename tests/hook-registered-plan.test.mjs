@@ -98,7 +98,8 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     ["a bare 403", minted({ status: 403 }), "refused", /\(HTTP 403: no reason given\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 403/],
     ["a 422", minted({ status: 422, body: { message: "unknown tool" } }), "refused", /\(HTTP 422: unknown tool\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 422/],
     ["too large to sign", seed(() => ({ kind: "too_large", plan: PLAN, planHash: "h" })), "too_large", /plan because it is too large\. Register/, 0, /Intent token: ArmorIQ cannot sign/],
-    ["revoked", seed(() => ({ kind: "revoked", at: 1 })), "revoked", /token was revoked\. Register/, 0, /Intent token: this session's ArmorIQ token was revoked/]
+    ["revoked", seed(() => ({ kind: "revoked", at: 1 })), "revoked", /token was revoked\. Register/, 0, /Intent token: this session's ArmorIQ token was revoked/],
+    ["an active token 5 s from expiry", seed(() => tokenFor(PLAN, "", Math.floor(Date.now() / 1000) + 5).state), "active", null, 0, ok]
   ];
   for (const [name, prepare, kind, denied, mints, status] of rows) {
     const ctx = await setup(t);
