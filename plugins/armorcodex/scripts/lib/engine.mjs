@@ -41,6 +41,7 @@ import {
   takeWouldBe
 } from "./org-mode.mjs";
 import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
+import { keeperBlockReason } from "./session-store.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
 import {
   approvedHold,
@@ -560,6 +561,9 @@ export async function handlePreToolUse(input, config) {
   // Reuse the runtimeState loaded above instead of re-reading from disk.
   const session = getSession(runtimeState, sessionId) || {};
   const intentTokenRaw = readIntentTokenRaw(input, session);
+  const keeperBlock = toolCapability(toolName) === "read" ? null : keeperBlockReason(session.keeper, toolName);
+  if (keeperBlock && shouldDeny(config)) return denyAndAudit(input, config, keeperBlock);
+  if (keeperBlock) process.stderr.write(`[armorcodex] monitor mode: ${keeperBlock}; allowing it\n`);
 
   if (decision.verdict === "hold" && config.orgMonitor) {
     const notice = await monitorInstead(input, config, "hold", v2BlockReason(toolName, decision, "holds"));

@@ -77,11 +77,41 @@ const tokenFor = (plan, login, expiresAt) => ({
   }
 });
 
-test("PreToolUse enforces a recorded plan while its token is pending and never asks for one", async (t) => {
-  const { config, standIn, login } = await setup(t);
-  assert.equal(await recordPlan(config, "s1", PLAN, { login, policyHash: "" }), "pending");
-  assert.equal(await preToolUse(config, "s1"), null);
-  assert.deepEqual(tokenRequests(standIn), []);
+test("PreToolUse decides on the recorded plan while its token is pending and denies once the keeper refused it", async (t) => {
+  const seed = (state) => async ({ config, login }) => {
+    const store = runtimeSessionStore(config, login);
+    const { generation } = await store.read("s1");
+    assert.equal(await store.update("s1", generation, (record) => ({ ...record, state: state(record.state) })), true);
+  };
+  const minted = (answer) => async ({ config, standIn }) => {
+    standIn.answer("mint", () => answer);
+    await keepSessions(config);
+    await keepSessions(config);
+  };
+  const register = /Register a new plan with register_intent_plan/;
+  const rows = [
+    ["pending", null, "pending", null, 0],
+    ["pending past the deadline", seed((state) => ({ ...state, since: Date.now() - 61_000 })), "pending", /has not issued this session's token within 60 s/, 0],
+    ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1],
+    ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1],
+    ["a bare 403", minted({ status: 403 }), "refused", /\(HTTP 403: no reason given\)/, 1],
+    ["a 422", minted({ status: 422, body: { message: "unknown tool" } }), "refused", /\(HTTP 422: unknown tool\)/, 1],
+    ["too large to sign", seed(() => ({ kind: "too_large", plan: PLAN, planHash: "h" })), "too_large", /plan because it is too large\. Register/, 0],
+    ["revoked", seed(() => ({ kind: "revoked", at: 1 })), "revoked", /token was revoked\. Register/, 0]
+  ];
+  for (const [name, prepare, kind, denied, mints] of rows) {
+    const ctx = await setup(t);
+    assert.equal(await recordPlan(ctx.config, "s1", PLAN, { login: ctx.login, policyHash: "" }), "pending", name);
+    await prepare?.(ctx);
+    assert.equal((await runtimeSessionStore(ctx.config, ctx.login).read("s1")).state.kind, kind, name);
+    const output = await preToolUse(ctx.config, "s1");
+    const reason = output?.hookSpecificOutput?.permissionDecisionReason ?? null;
+    if (denied) assert.match(reason, denied, name);
+    else assert.equal(reason, null, name);
+    if (kind === "refused" && !/key_rejected/.test(reason)) assert.match(reason, register, name);
+    assert.equal(tokenRequests(ctx.standIn).length, mints, name);
+    assert.equal(await preToolUse({ ...ctx.config, mode: "monitor" }, "s1"), null, name);
+  }
 });
 
 test("PreToolUse with no registered plan denies without asking for a token", async (t) => {

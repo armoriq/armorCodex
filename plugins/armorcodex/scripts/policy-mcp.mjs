@@ -16,7 +16,7 @@ import { handleArmorPolicyCommand, stageAndFormat } from "./lib/armor-policy-com
 import { adoptLegacyAudit, auditDrainer, auditQueueFor, noteAuditOutcome } from "./lib/audit-drain.mjs";
 import { revalidateBundle } from "./lib/v2-decision.mjs";
 import { KEY_REJECTED, noteOutcome, postureOf } from "./lib/backend-posture.mjs";
-import { keepSessions, keeperLogin, recordPlan } from "./lib/session-store.mjs";
+import { PENDING_DEADLINE_MS, keepSessions, keeperLogin, recordPlan } from "./lib/session-store.mjs";
 
 const MATCHER_OPERATORS = z
   .object({
@@ -287,7 +287,8 @@ async function run() {
       await recordPlan(config, sessionId, plan, { login, policyHash });
       if (login) {
         return toTextResult(
-          `Intent registered: ${plan.steps.length} steps. ArmorCodex enforces this plan now; the ArmorIQ token is issued in the background.`,
+          `Intent registered: ${plan.steps.length} steps. ArmorCodex enforces this plan now and asks ArmorIQ for its token in the background. ` +
+            `If ArmorIQ refuses the plan or sends no token within ${PENDING_DEADLINE_MS / 1000} s, tool calls that are not read-only are blocked with the reason.`,
           summary
         );
       }

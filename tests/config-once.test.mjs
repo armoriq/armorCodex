@@ -76,7 +76,7 @@ test("the MCP server picks up a login made after it started", async () => {
   try {
     assert.match(await register("before-login"), /no ArmorIQ backend configured/);
     signIn(home, { backend: DEFAULT_BACKEND, apiKey: KEY });
-    assert.match(await register("after-login"), /the ArmorIQ token is issued in the background/);
+    assert.match(await register("after-login"), /asks ArmorIQ for its token in the background/);
   } finally {
     await client.close();
     fs.rmSync(home, { recursive: true, force: true });

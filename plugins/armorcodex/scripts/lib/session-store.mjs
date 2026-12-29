@@ -8,12 +8,16 @@ import { csrgIntentPolicy, extractAllowedActions } from "./intent.mjs";
 import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
 
 const SETTLED = new Set(["pending", "active", "pending_reanchor", "too_large"]);
+export const PENDING_DEADLINE_MS = 60_000;
+const RETRIED_STATUSES = new Set([402, 408, 413, 429]);
 
 export function keeperLogin(config) {
   if (!config.useSdkIntent || !config.apiKey) return null;
   const edge = edgeFor(config, { inProcessHook: false });
   return edge.kind === "ready" ? edge.loginTag : null;
 }
+
+const stamped = (state) => (state.kind === "pending" && !state.since ? { ...state, since: Date.now() } : state);
 
 function withKeeperToken(session) {
   const state = session.keeper.state;
@@ -43,7 +47,8 @@ export function runtimeSessionStore(config, login) {
       await updateRuntimeLocked(file, (state) => {
         const session = state.sessions[sessionId];
         if (!ours(session) || session.keeper.generation !== expectedGeneration) return;
-        const keeper = { ...next(structuredClone(session.keeper)), login, generation: expectedGeneration + 1 };
+        const moved = next(structuredClone(session.keeper));
+        const keeper = { ...moved, state: stamped(moved.state), login, generation: expectedGeneration + 1 };
         state.sessions[sessionId] = withKeeperToken({ ...session, keeper });
         applied = true;
       });
@@ -80,7 +85,7 @@ function keeperFor(current, plan, login, policyHash) {
     return { ...record, state: plugin().toPendingReanchor(state, plan) };
   }
   const mint = { policy: csrgIntentPolicy(policyHash) };
-  return { ...record, state: { kind: "pending", plan, planHash, attempts: 0, nextAttemptAt: 0, mint } };
+  return { ...record, state: { kind: "pending", plan, planHash, attempts: 0, nextAttemptAt: 0, since: Date.now(), mint } };
 }
 
 async function queueRevoke(config, token, login) {
@@ -118,17 +123,58 @@ export async function recordPlan(config, sessionId, plan, { login, policyHash })
   return kind;
 }
 
+const refusedStatus = (error) => {
+  const status = error?.status;
+  return Number.isInteger(status) && status >= 400 && status < 500 && !RETRIED_STATUSES.has(status) ? status : null;
+};
+
+function refusalReason(error) {
+  const said = error?.name === "InvalidTokenException" ? error.message.replace(/^Token issuance failed:\s*/, "") : "";
+  return said || "no reason given";
+}
+
+async function settleRefusal(store, sessionId, before, errors) {
+  const refusal = errors.find(refusedStatus);
+  if (!refusal || before?.state.kind !== "pending") return;
+  const record = await store.read(sessionId);
+  const state = record?.state;
+  if (state?.kind !== "pending" || state.planHash !== before.state.planHash || state.attempts <= before.state.attempts) return;
+  const refused = { kind: "refused", plan: state.plan, planHash: state.planHash, status: refusal.status, reason: refusalReason(refusal) };
+  await store.update(sessionId, record.generation, (current) => ({ ...current, state: refused }));
+}
+
 export async function keepSessions(config) {
   const login = keeperLogin(config);
   if (!login) return;
-  const errors = await plugin()
-    .tick({
-      store: runtimeSessionStore(config, login),
-      edge: edgeFor(config, { inProcessHook: false }),
-      userId: config.userId,
-      agentId: config.agentId,
-      validitySeconds: config.validitySeconds
-    })
-    .catch((error) => [error]);
-  for (const error of errors) noteOutcome(config, error);
+  const store = runtimeSessionStore(config, login);
+  const edge = edgeFor(config, { inProcessHook: false });
+  for (const sessionId of await store.activeSessions(0)) {
+    const before = await store.read(sessionId);
+    const errors = await plugin()
+      .tick({
+        store: { ...store, activeSessions: async (since) => (await store.activeSessions(since)).filter((id) => id === sessionId) },
+        edge,
+        userId: config.userId,
+        agentId: config.agentId,
+        validitySeconds: config.validitySeconds
+      })
+      .catch((error) => [error]);
+    for (const error of errors) noteOutcome(config, error);
+    await settleRefusal(store, sessionId, before, errors);
+  }
+}
+
+export function keeperBlockReason(keeper, toolName, now = Date.now()) {
+  const state = keeper?.state;
+  const register = "Register a new plan with register_intent_plan, then retry the tool";
+  const why = {
+    refused: () => `ArmorIQ refused to issue this session's token (HTTP ${state.status}: ${state.reason}). ${register}`,
+    too_large: () => `ArmorIQ cannot sign this session's plan because it is too large. ${register}`,
+    revoked: () => `this session's ArmorIQ token was revoked. ${register}`,
+    pending: () =>
+      now - (state.since ?? keeper.lastActivityAt ?? 0) > PENDING_DEADLINE_MS
+        ? `ArmorIQ has not issued this session's token within ${PENDING_DEADLINE_MS / 1000} s. It is still requested in the background; retry the tool once it arrives, or run /armor status`
+        : null
+  }[state?.kind]?.();
+  return why ? `ArmorCodex blocked ${toolName}: ${why}` : null;
 }
