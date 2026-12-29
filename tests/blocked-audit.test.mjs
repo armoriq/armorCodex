@@ -21,7 +21,6 @@ async function setup({ mode = "enforce", withPlan = true, rules = [] } = {}) {
     apiKey: "ak_test_blockedrow000000000000000000",
     auditEnabled: true,
     useSdkIntent: false,
-    intentEndpoint: "",
     intentRequired: true,
     llmId: "openai-codex",
     mcpName: "codex",

@@ -27,7 +27,6 @@ function buildConfig(tmpDir, overrides = {}) {
     proxyEndpoint: "http://127.0.0.1:3001",
     apiKey: "",
     useSdkIntent: false,
-    intentEndpoint: "",
     validitySeconds: 60,
     timeoutMs: 5000,
     maxRetries: 1,
