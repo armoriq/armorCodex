@@ -125,14 +125,11 @@ export async function recordPlan(config, sessionId, plan, { login, policyHash })
 }
 
 const refusedStatus = (error) => {
-  const status = error?.status;
+  const status = error?.name === "InvalidTokenException" ? error.status : null;
   return Number.isInteger(status) && status >= 400 && status < 500 && !NOT_REFUSALS.has(status) ? status : null;
 };
 
-function refusalReason(error) {
-  const said = error?.name === "InvalidTokenException" ? error.message.replace(/^Token issuance failed:\s*/, "") : "";
-  return said || "no reason given";
-}
+const refusalReason = (error) => error.message.replace(/^Token issuance failed:\s*/, "");
 
 async function settleRefusal(store, sessionId, before, errors) {
   const refusal = errors.find((error) => refusedStatus(error) && error.status !== 413);

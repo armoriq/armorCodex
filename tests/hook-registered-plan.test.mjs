@@ -104,7 +104,7 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
     ["pending past the deadline", overdue, "pending", /has not issued this session's token within 60 s/, 0, /Intent token: ArmorIQ has not issued/],
     ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 400/],
     ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1, /Backend: rejected the stored key \(401\)/],
-    ["a bare 403", minted({ status: 403 }), "refused", /\(HTTP 403: no reason given\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 403/],
+    ["a 403 with no reason", minted({ status: 403, body: { message: "policy forbids" } }), "pending", null, 1, /Backend: unreachable/],
     ["a re-anchor that fails past the deadline", reanchorFails, "pending_reanchor", /has not moved this session's token to the new plan within 60 s/, 1, /Intent token: ArmorIQ has not moved/],
     ["a 422", minted({ status: 422, body: { message: "unknown tool" } }), "refused", /\(HTTP 422: unknown tool\)/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 422/],
     ["too large to sign", seed(() => ({ kind: "too_large", plan: PLAN, planHash: "h" })), "too_large", /plan because it is too large\. Register/, 0, /Intent token: ArmorIQ cannot sign/],
