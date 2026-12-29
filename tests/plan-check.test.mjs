@@ -2,16 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { handlePostToolUse, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
-import { requestIntent } from "../plugins/armorcodex/scripts/lib/intent.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
-
-const { ArmorIQClient } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk"
-);
 
 const SESSION = "sess-plan-check";
 const PLAN = { steps: [{ action: "Bash" }, { action: "Read" }, { action: "webrun" }], metadata: { goal: "inspect" } };
@@ -131,52 +125,4 @@ test("ArmorCodex's own tools and the read-only tools stay allowed even when the 
   });
   assert.equal(decisionOf(await preToolUse(config, "mcp__armorcodex_policy__register_intent_plan")), "allow");
   assert.equal(decisionOf(await preToolUse(config, "Read", { path: "a" })), "allow");
-});
-
-test("requestIntent returns the token's plan check", async (t) => {
-  const planCheck = blocksBash(true);
-  t.mock.method(ArmorIQClient.prototype, "getIntentToken", async () => ({
-    planId: randomUUID(),
-    expiresAt: Math.floor(Date.now() / 1000) + 600,
-    plan: PLAN,
-    planCheck
-  }));
-  const result = await requestIntent(
-    {
-      apiKey: "ak_test_plancheck00000000000000000000",
-      useSdkIntent: true,
-      userId: "user-login",
-      agentId: "codex",
-      contextId: "default",
-      llmId: "openai-codex",
-      iapEndpoint: "http://127.0.0.1:9",
-      proxyEndpoint: "http://127.0.0.1:9",
-      backendEndpoint: "http://127.0.0.1:9"
-    },
-    { plan: PLAN, session_id: SESSION, validitySeconds: 600 }
-  );
-  assert.deepEqual(result.planCheck, planCheck);
-});
-
-test("requestIntent signs an allow list CSRG accepts, not the local rule list", async (t) => {
-  const sent = [];
-  t.mock.method(ArmorIQClient.prototype, "getIntentToken", async (_capture, policy) => {
-    sent.push(policy);
-    return { planId: randomUUID(), expiresAt: Math.floor(Date.now() / 1000) + 600, plan: PLAN };
-  });
-  await requestIntent(
-    {
-      apiKey: "ak_test_plancheck00000000000000000000",
-      useSdkIntent: true,
-      userId: "user-login",
-      agentId: "codex",
-      contextId: "default",
-      llmId: "openai-codex",
-      iapEndpoint: "http://127.0.0.1:9",
-      proxyEndpoint: "http://127.0.0.1:9",
-      backendEndpoint: "http://127.0.0.1:9"
-    },
-    { plan: PLAN, session_id: SESSION, validitySeconds: 600, policy: { rules: [] }, policy_hash: "abc" }
-  );
-  assert.deepEqual(sent, [{ allow: ["*"], deny: [], metadata: { source: "codex", policyHash: "abc" } }]);
 });

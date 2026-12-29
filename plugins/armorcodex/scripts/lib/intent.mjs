@@ -181,34 +181,3 @@ export function checkIntentTokenPlan({ intentTokenRaw, toolName, toolParams }) {
 export function csrgIntentPolicy(policyHash) {
   return { allow: ["*"], deny: [], metadata: { source: "codex", policyHash: policyHash ?? "" } };
 }
-
-export async function requestIntent(config, payload) {
-  if (!isPlainObject(payload.plan)) {
-    throw new Error("ArmorCodex requests an intent token only for a registered plan");
-  }
-  if (!config.useSdkIntent || !config.apiKey) {
-    return { skipped: true };
-  }
-  const client = getSdkClient(config);
-  const plan = payload.plan;
-  const metadata = {
-    source: "codex",
-    session_id: payload.session_id,
-    policy_hash: payload.policy_hash,
-    ...payload.metadata
-  };
-  const capture = client.capturePlan(config.llmId, payload.prompt || "", plan, metadata);
-  const token = await client.getIntentToken(capture, csrgIntentPolicy(payload.policy_hash), payload.validitySeconds, {
-    contextId: payload.session_id
-  });
-  const tokenRaw = JSON.stringify(token);
-  const parsedFromToken = extractPlanFromIntentToken(tokenRaw);
-  return {
-    skipped: false,
-    source: "armoriq-sdk",
-    tokenRaw,
-    plan: parsedFromToken?.plan || plan,
-    expiresAt: Number.isFinite(token.expiresAt) ? token.expiresAt : parsedFromToken?.expiresAt,
-    planCheck: token.planCheck
-  };
-}
