@@ -1,9 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { handlePreToolUse, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+
+process.env.ARMORCODEX_NO_AUTO_UPDATE = "1";
+import { handlePreToolUse, handleSessionStart, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { checkToolAgainstPlan } from "../plugins/armorcodex/scripts/lib/intent.mjs";
 import { evaluatePolicy } from "../plugins/armorcodex/scripts/lib/policy.mjs";
 
@@ -105,21 +107,34 @@ test("handlePreToolUse denies when policy blocks tool", async () => {
   assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
 });
 
-test("handlePreToolUse denies missing intent when strict", async () => {
-  const tmp = await mkdtemp(path.join(os.tmpdir(), "armorcodex-test-"));
-  const config = buildConfig(tmp, { intentRequired: true });
-  const output = await handlePreToolUse(
-    {
-      hook_event_name: "PreToolUse",
-      session_id: "session-3",
-      tool_name: "Bash",
-      tool_input: { command: "echo hi" }
-    },
-    config
-  );
-  assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
-  assert.match(output?.hookSpecificOutput?.permissionDecisionReason || "", /intent plan missing/i);
-});
+for (const [name, oldServerPlan, reason, restarted = false] of [
+  ["no plan registered", false, /intent plan missing.*call register_intent_plan/i],
+  ["a plan only the 0.3.11 policy server stored", true, /updated during this session.*restart Codex/i],
+  ["a 0.3.11 plan left from before Codex restarted", true, /intent plan missing.*call register_intent_plan/i, true]
+]) {
+  test(`handlePreToolUse denies missing intent when strict: ${name}`, async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "armorcodex-test-"));
+    const config = buildConfig(tmp, { intentRequired: true });
+    if (oldServerPlan) {
+      await writeFile(
+        path.join(tmp, "pending-plan.session-3.json"),
+        JSON.stringify({ status: "issued", plan: { steps: [{ action: "Bash" }] } })
+      );
+    }
+    if (restarted) await handleSessionStart({ hook_event_name: "SessionStart", session_id: "session-3", source: "resume" }, config);
+    const output = await handlePreToolUse(
+      {
+        hook_event_name: "PreToolUse",
+        session_id: "session-3",
+        tool_name: "Bash",
+        tool_input: { command: "echo hi" }
+      },
+      config
+    );
+    assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.match(output?.hookSpecificOutput?.permissionDecisionReason || "", reason);
+  });
+}
 
 test("handlePreToolUse allows tool when local plan matches (no backend)", async () => {
   const tmp = await mkdtemp(path.join(os.tmpdir(), "armorcodex-test-"));
