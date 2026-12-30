@@ -37,21 +37,12 @@ const PLAN_SUCCESS = /^Intent registered/;
 const NOTICE =
   "ArmorIQ sends an anonymous daily usage ping (a random install id, plugin and version, OS, signed in or not, and daily counts of plans and blocks); turn it off with ARMORIQ_USAGE_PING_DISABLED=1 or DO_NOT_TRACK=1.";
 
-// The stable channel depends on @armoriq/sdk and the dev channel on
-// @armoriq/sdk-dev; each ships its own CLI name.
-function sdkPackageUrl() {
-  const { dependencies = {} } = JSON.parse(readFileSync(PACKAGE, "utf8"));
-  const name = ["@armoriq/sdk", "@armoriq/sdk-dev"].find((dep) => dependencies[dep]) ?? "@armoriq/sdk";
-  return new URL(`../../node_modules/${name}/package.json`, import.meta.url);
-}
+const SDK_CLIS = { "@armoriq/sdk": "armoriq", "@armoriq/sdk-dev": "armoriq-dev" };
 
 export function loginCommand(backend) {
-  const sdkPackage = JSON.parse(readFileSync(sdkPackageUrl(), "utf8"));
-  const clis =
-    sdkPackage.bin !== null && typeof sdkPackage.bin === "object" ? Object.keys(sdkPackage.bin) : [];
-  if (clis.length !== 1)
-    throw new Error(`${sdkPackage.name} must declare exactly one CLI in its package.json bin`);
-  const cli = clis[0];
+  const { dependencies = {} } = JSON.parse(readFileSync(PACKAGE, "utf8"));
+  const sdk = Object.keys(SDK_CLIS).find((name) => dependencies[name]) ?? "@armoriq/sdk";
+  const cli = SDK_CLIS[sdk];
   const onPath = (process.env.PATH ?? "").split(path.delimiter).some((dir) => {
     try {
       const file = path.join(dir || ".", cli);
@@ -63,7 +54,7 @@ export function loginCommand(backend) {
   });
   const origin = new URL(backend).origin;
   const argument = environmentFor(origin) ? origin : `'${origin.replaceAll("'", "'\\''")}'`;
-  return `${onPath ? cli : `npx -y ${sdkPackage.name}`} login --product armorcodex --backend ${argument}`;
+  return `${onPath ? cli : `npx -y ${sdk}`} login --product armorcodex --backend ${argument}`;
 }
 
 function signedIn(config) {
