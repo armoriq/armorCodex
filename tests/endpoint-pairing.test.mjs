@@ -86,5 +86,5 @@ test("explicit proxy and IAP variables win over the pairing, and a bare legacy n
   assert.match(hookSpecificOutput.permissionDecisionReason, /IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL/);
   const lines = run.stderr.split("\n").filter(Boolean);
   assert.equal(lines.length, 1, run.stderr);
-  assert.match(lines[0], /^\[armorcodex\] .*blocks every tool call until this is fixed: IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL/);
+  assert.match(lines[0], /^\[armorcodex\] ArmorIQ settings rejected: IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL.*Monitor lets them run$/);
 });

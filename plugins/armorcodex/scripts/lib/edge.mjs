@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { readFileSync, statSync, utimesSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -37,7 +38,7 @@ function createEdge(config, inProcessHook) {
     if (!edgeErrorShown) {
       edgeErrorShown = true;
       process.stderr.write(
-        `[armorcodex] ArmorIQ settings rejected, so enforce mode blocks every tool call until this is fixed: ${error?.message ?? error}\n`
+        `[armorcodex] ArmorIQ settings rejected: ${error?.message ?? error}. Enforce blocks every Bash, apply_patch and MCP call until this is fixed; Monitor lets them run\n`
       );
     }
     if (typeof error === "object" && error !== null) reported.add(error);
@@ -52,6 +53,11 @@ export function edgeFor(config, { inProcessHook }) {
 }
 
 export function loginTagOf(config) {
+  if (!config.apiKey || !config.backendEndpoint) return null;
+  return createHmac("sha256", config.apiKey).update(config.backendEndpoint).digest("hex").slice(0, 16);
+}
+
+export function postureTagOf(config) {
   if (!config.apiKey || !config.backendEndpoint) return null;
   try {
     const edge = edgeFor(config, { inProcessHook: true });
@@ -72,12 +78,12 @@ function recordedAt(file) {
 }
 
 export function postureRecordedAt(config) {
-  const tag = loginTagOf(config);
+  const tag = postureTagOf(config);
   return tag ? recordedAt(postureFile(config, tag)) : null;
 }
 
 export function noteOutcome(config, outcome, startedAt = Date.now()) {
-  const tag = loginTagOf(config);
+  const tag = postureTagOf(config);
   if (!tag) return;
   const file = postureFile(config, tag);
   try {

@@ -25,6 +25,7 @@ import {
   toolCapability
 } from "./backend-posture.mjs";
 import { appendNdjsonLine, writePrivateFile } from "./fs-store.mjs";
+import { existsSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { autoUpdate, defaultInstallHome } from "./update-apply.mjs";
@@ -293,11 +294,20 @@ function matchedStepIndex(plan, toolName, toolInput) {
   return paramMatches[0] ?? matches[0];
 }
 
-function planProblem(config, session, toolName, toolInput) {
+const oldServerPlanFile = (config, sessionId) =>
+  /^[A-Za-z0-9_-]+$/.test(sessionId) ? path.join(config.dataDir, `pending-plan.${sessionId}.json`) : null;
+
+const OLD_SERVER_PLAN = (config, sessionId) => {
+  const file = oldServerPlanFile(config, sessionId);
+  return file !== null && existsSync(file);
+};
+
+function planProblem(config, sessionId, session, toolName, toolInput) {
   if (!session.plan) {
-    return config.intentRequired
-      ? "ArmorCodex intent plan missing for this session: call register_intent_plan first, then retry the tool"
-      : null;
+    if (!config.intentRequired) return null;
+    return OLD_SERVER_PLAN(config, sessionId)
+      ? "ArmorCodex was updated during this session and its policy server is still the old version, so the plan it registered is not seen: restart Codex, then retry the tool"
+      : "ArmorCodex intent plan missing for this session: call register_intent_plan first, then retry the tool";
   }
   if (Number.isFinite(session.expiresAt) && nowEpochSeconds() > session.expiresAt) {
     return "ArmorIQ intent token expired: call register_intent_plan with your current plan to refresh, then retry the tool";
@@ -349,6 +359,8 @@ export async function handleSessionStart(input, config, updateOptions = {}) {
     discoveredTools: []
   });
   await saveRuntimeState(config.runtimeFile, runtimeState);
+  const oldPlan = oldServerPlanFile(config, sessionId);
+  if (oldPlan) await unlink(oldPlan).catch(() => {});
 
   debugLog(config, `session started: ${sessionId}, mode=${config.mode}`);
 
@@ -583,7 +595,7 @@ export async function handlePreToolUse(input, config) {
 
   const planCheckDeny = await enforcePlanCheck(input, config, session.planCheck, policyRecord);
   if (planCheckDeny) return planCheckDeny;
-  const unplanned = planProblem(config, session, toolName, toolInput);
+  const unplanned = planProblem(config, sessionId, session, toolName, toolInput);
   if (unplanned) {
     const deny = await denyOrAllow(input, config, unplanned);
     if (deny) return deny;
