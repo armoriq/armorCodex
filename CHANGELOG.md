@@ -6,6 +6,8 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [0.5.0] - 2026-12-30
 
+ArmorIQ's servers no longer accept plans from 0.4.0 and earlier. Update, then restart Codex.
+
 ### Changed
 - `register_intent_plan` takes each step's arguments in `arguments` and writes a version 2 plan, the only format ArmorIQ's servers now accept (#403). Every argument is an exact value, `{"free": null}` or `{"deferred": "step 1"}`. A step that states no arguments is rejected with what to state. `metadata.inputs` is gone.
 - An MCP step is planned under its server and tool, the same pair a held call is checked with, so a held MCP call no longer fails as unplanned.
