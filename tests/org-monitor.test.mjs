@@ -8,15 +8,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { signIn } from "./helpers/login.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
+import { loginTagOf } from "../plugins/armorcodex/scripts/lib/edge.mjs";
 
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
 const KEY = "ak_test_orgmonitor000000000000000000";
 const sdkRequire = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
 const { startStandIn } = sdkRequire("@armoriq/sdk/plugin/testing");
-const { createPluginEdge } = sdkRequire("@armoriq/sdk/plugin");
-const loginTag = (url, apiKey = KEY) =>
-  createPluginEdge({ loginOrigin: url, apiKey, client: { product: "armorcodex", version: "1.0.0" }, monitorAware: true, inProcessHook: true })
-    .loginTag;
+const loginTag = (url, apiKey = KEY) => loginTagOf({ backendEndpoint: url, apiKey });
 
 const BUNDLE = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-bundle-armorcodex.json", import.meta.url), "utf8"));
 const FLOOR_HOLD = JSON.parse(fs.readFileSync(new URL("./fixtures/policy-v2-floor-bash-hold.json", import.meta.url), "utf8"));
