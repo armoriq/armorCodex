@@ -26,6 +26,7 @@ import {
   toolCapability
 } from "./backend-posture.mjs";
 import { appendNdjsonLine, writePrivateFile } from "./fs-store.mjs";
+import { existsSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { autoUpdate, defaultInstallHome } from "./update-apply.mjs";
@@ -310,6 +311,14 @@ function matchedStepIndex(plan, toolName, toolInput) {
   return paramMatches[0] ?? matches[0];
 }
 
+const oldServerPlanFile = (config, sessionId) =>
+  /^[A-Za-z0-9_-]+$/.test(sessionId) ? path.join(config.dataDir, `pending-plan.${sessionId}.json`) : null;
+
+const OLD_SERVER_PLAN = (config, sessionId) => {
+  const file = oldServerPlanFile(config, sessionId);
+  return file !== null && existsSync(file);
+};
+
 // ---------------------------------------------------------------------------
 // SessionStart
 // ---------------------------------------------------------------------------
@@ -353,6 +362,8 @@ export async function handleSessionStart(input, config, updateOptions = {}) {
     discoveredTools: []
   });
   await saveRuntimeState(config.runtimeFile, runtimeState);
+  const oldPlan = oldServerPlanFile(config, sessionId);
+  if (oldPlan) await unlink(oldPlan).catch(() => {});
 
   debugLog(config, `session started: ${sessionId}, mode=${config.mode}`);
 
@@ -648,7 +659,9 @@ export async function handlePreToolUse(input, config) {
     const deny = await denyOrAllow(
       input,
       config,
-      "ArmorCodex intent plan missing for this session: call register_intent_plan first, then retry the tool"
+      !localPlan && OLD_SERVER_PLAN(config, sessionId)
+        ? "ArmorCodex was updated during this session and its policy server is still the old version, so the plan it registered is not seen: restart Codex, then retry the tool"
+        : "ArmorCodex intent plan missing for this session: call register_intent_plan first, then retry the tool"
     );
     if (deny) {
       return deny;
