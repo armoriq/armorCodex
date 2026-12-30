@@ -100,6 +100,15 @@ test("a call whose arguments the plan does not cover is recorded with the step a
   }
 });
 
+// regression: #403
+test("a call that uses the plugin's own field name still leaves its row", async () => {
+  const config = await setup();
+  const x = "x".repeat(2000);
+  await post(config, { tool_name: "mcp__a__b", tool_input: { armoriq_plan: { a: x, b: x, c: x } } });
+  const [row] = queuedRows(config.dataDir);
+  assert.equal(row?.input.truncated, true);
+});
+
 test("an oversized tool output is cut to fit and marked truncated", async () => {
   const config = await setup();
   const big = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, "x".repeat(1500)]));

@@ -117,6 +117,7 @@ export async function recordPlan(config, sessionId, plan, login) {
     }
     return null;
   }
+  await dropOldPlan(config, sessionId, (await loadRuntimeState(config.runtimeFile)).sessions[sessionId]);
   const store = runtimeSessionStore(config, login);
   for (let attempt = 0; attempt < REGISTER_ATTEMPTS; attempt++) {
     const session = (await loadRuntimeState(config.runtimeFile)).sessions[sessionId];

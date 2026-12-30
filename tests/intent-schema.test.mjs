@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { callPair } from "../plugins/armorcodex/scripts/lib/common.mjs";
+import { callPair, redactSecrets } from "../plugins/armorcodex/scripts/lib/common.mjs";
 import { PLAN_EXAMPLE } from "../plugins/armorcodex/scripts/lib/intent.mjs";
 import { INTENT_PLAN_ZOD, planFromRegistration } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
 
@@ -72,4 +72,8 @@ test("the example the agent is shown registers, and the calls it describes pass"
     calls.map(([tool, args]) => checkPlannedCall(plan, { ...callPair(tool, "codex"), arguments: args })),
     calls.map((_, step) => ({ admitted: true, step }))
   );
+});
+
+test("a redacted secret leaves only the marker", () => {
+  assert.equal(redactSecrets(`export K=AKIA${"A".repeat(16)}`), "export K=<redacted>");
 });

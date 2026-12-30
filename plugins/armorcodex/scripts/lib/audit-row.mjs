@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isPlainObject } from "./common.mjs";
 
 const MAX_LINE_BYTES = 4000;
+const MAX_ADDED_BYTES = 1000;
 const ROW_BUDGET_BYTES =
   MAX_LINE_BYTES - Buffer.byteLength(JSON.stringify({ client_row_id: randomUUID(), _enqueuedAt: Number.MAX_SAFE_INTEGER }));
 
@@ -11,7 +12,9 @@ const fieldBytes = (row, field) => Buffer.byteLength(JSON.stringify(row[field] ?
 function truncateField(row, field) {
   const json = JSON.stringify(row[field]);
   const originalBytes = Buffer.byteLength(json, "utf8");
-  const plan = field === "input" && isPlainObject(row.input) ? row.input.armoriq_plan : undefined;
+  // A larger value under this name is the call's own data and is cut like the rest.
+  const added = field === "input" && isPlainObject(row.input) && fieldBytes(row.input, "armoriq_plan") <= MAX_ADDED_BYTES;
+  const plan = added ? row.input.armoriq_plan : undefined;
   let keep = json.length;
   for (;;) {
     const next = { ...row, [field]: { truncated: true, originalBytes, preview: json.slice(0, keep), ...(plan && { armoriq_plan: plan }) } };

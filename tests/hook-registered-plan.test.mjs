@@ -261,6 +261,16 @@ test("a session with a plan from an older version drops it and its token on the 
   assert.equal(await preToolUse(config, "s-old"), null);
 });
 
+// regression: #403
+test("a plan registered in a session that still holds an older version's token is minted, not re-anchored onto it", async (t) => {
+  const { config, login } = await setup(t);
+  const old = { steps: [{ action: "Bash", tool: "Bash", mcp: "codex", metadata: {} }], metadata: { goal: "list" } };
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+  await writeFile(config.runtimeFile, JSON.stringify({ sessions: { "s-old": { plan: old, expiresAt, keeper: tokenFor(old, login, expiresAt), updatedAt: expiresAt - 3600 } } }));
+  assert.equal(await recordPlan(config, "s-old", PLAN, login), "pending");
+  assert.deepEqual((await queuedRevokes(config)).map((line) => line.token.jwtToken), ["jwt-old"]);
+});
+
 test("a mint that outlasts the request timeout is cut off and the next session still gets its token", async (t) => {
   const { config, standIn, login } = await setup(t);
   config.timeoutMs = 200;
