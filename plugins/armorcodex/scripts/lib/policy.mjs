@@ -144,11 +144,17 @@ async function readStoredPolicy(policyFilePath) {
 
 export async function loadPolicyState(policyFilePath) {
   const raw = await readStoredPolicy(policyFilePath);
-  if (raw === null) {
-    process.stderr.write(`[armorcodex] ERROR ${policyFilePath}: ${POLICY_UNREADABLE_NOTICE}\n`);
-    const denyAll = rulesToDocument([{ id: "deny-all", action: "deny", tool: "*" }]);
-    return { ...stateFrom({}, denyAll), unreadable: true };
+  try {
+    if (raw !== null) return await policyStateOf(policyFilePath, raw);
+  } catch (error) {
+    process.stderr.write(`[armorcodex] ${policyFilePath}: ${error instanceof Error ? error.message : error}\n`);
   }
+  process.stderr.write(`[armorcodex] ERROR ${policyFilePath}: ${POLICY_UNREADABLE_NOTICE}\n`);
+  const denyAll = rulesToDocument([{ id: "deny-all", action: "deny", tool: "*" }]);
+  return { ...stateFrom({}, denyAll), unreadable: true };
+}
+
+async function policyStateOf(policyFilePath, raw) {
   if (isLegacyStoredPolicy(raw)) {
     const migrated = await migrateLegacyPolicy(policyFilePath, raw);
     return stateFrom(migrated, migrated.policy);

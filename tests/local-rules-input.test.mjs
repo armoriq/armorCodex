@@ -40,3 +40,10 @@ test("local rules read the full tool input", async (t) => {
     assert.equal(request?.hookSpecificOutput?.decision?.behavior, "deny", name);
   }
 });
+
+test("a data class is found at any depth", async () => {
+  const { evaluatePolicy } = await import("../plugins/armorcodex/scripts/lib/policy.mjs");
+  const policy = { rules: [{ id: "p1", action: "deny", tool: "*", dataClass: "PCI" }] };
+  const allowed = (value) => evaluatePolicy({ policy, toolName: "Bash", toolParams: nested(value, 8) }).allowed;
+  assert.deepEqual([allowed("4111 1111 1111 1111"), allowed("hello")], [false, true]);
+});
