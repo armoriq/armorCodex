@@ -19,7 +19,7 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 ### Fixed
 - A failed call with a long error leaves its audit row, with the error cut. Text that is not plain ASCII keeps its preview when a row is cut (#423).
 - A cut input keeps the policy record and the plan record, and a long argument name no longer loses the row (#406).
-- A session whose token expired more than an hour ago keeps its plan and its turn count (#408).
+- A Codex session keeps its turn count: over an hour after its token expired, where it keeps its plan too, and when it is resumed within 30 days (#408).
 
 ## [0.4.0] - 2026-12-29
 

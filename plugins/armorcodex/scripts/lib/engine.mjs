@@ -53,6 +53,7 @@ import {
 } from "./policy-gate.mjs";
 import path from "node:path";
 import {
+  endSession,
   getSession,
   loadRuntimeState,
   saveRuntimeState,
@@ -809,9 +810,7 @@ export async function handleSessionEnd(input, config) {
   if (Number(keeper?.state?.token?.expiresAt) > nowEpochSeconds()) {
     await queueRevoke(config, keeper.state.token, "armorcodex:session-ended", keeper.login);
   }
-  if (runtimeState.sessions && runtimeState.sessions[sessionId]) {
-    delete runtimeState.sessions[sessionId];
-  }
+  endSession(runtimeState, sessionId);
   await saveRuntimeState(config.runtimeFile, runtimeState);
 
   debugLog(config, `session ended: ${sessionId}`);

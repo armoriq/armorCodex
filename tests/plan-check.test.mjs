@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { handlePostToolUse, handlePreToolUse, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { handlePostToolUse, handlePreToolUse, handleSessionEnd, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
 import { planOf } from "./helpers/plan.mjs";
 
@@ -165,4 +165,21 @@ test("a session whose token expired hours ago keeps its plan and its turn count,
   const session = JSON.parse(await readFile(config.runtimeFile, "utf8")).sessions[SESSION];
   assert.deepEqual([session.turn, session.intentTokenRaw, session.keeper], [5, "", undefined]);
   assert.equal(decisionOf(await preToolUse(config, "apply_patch", { command: "x" })), "deny");
+});
+
+// regression: #408
+test("a session that ended, or was idle for days, goes on with its turn count when Codex resumes it", async () => {
+  const days = 86_400;
+  for (const [idle, ended, turn] of [[0, true, 5], [3 * days, false, 5], [40 * days, false, 1]]) {
+    const config = await setup({ planCheck: null });
+    const read = async () => JSON.parse(await readFile(config.runtimeFile, "utf8"));
+    const state = await read();
+    Object.assign(state.sessions[SESSION], { turn: 4, updatedAt: Math.floor(Date.now() / 1000) - idle });
+    await writeFile(config.runtimeFile, JSON.stringify(state));
+    const end = { hook_event_name: "SessionEnd", session_id: ended ? SESSION : "another-session" };
+    await handleSessionEnd(end, config);
+    assert.equal((await read()).sessions[SESSION]?.plan, undefined);
+    await handleUserPromptSubmit({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt: "go on" }, config);
+    assert.equal((await read()).sessions[SESSION].turn, turn);
+  }
 });

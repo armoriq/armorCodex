@@ -2,6 +2,7 @@ import { nowEpochSeconds } from "./common.mjs";
 import { readJson, withFileLock, writeJson } from "./fs-store.mjs";
 
 const MAX_SESSION_AGE_SECONDS = 60 * 60 * 24;
+const TURN_KEPT_SECONDS = 60 * 60 * 24 * 30;
 const loaded = new WeakMap();
 
 export async function loadRuntimeState(runtimeFilePath) {
@@ -40,12 +41,23 @@ export function upsertSession(runtimeState, sessionId, patch) {
 
 const POST_EXPIRY_GRACE_SECONDS = 60 * 60;
 
+// A resumed Codex session keeps its id, so its turn count has to outlive the rest of the record.
+export function endSession(runtimeState, sessionId) {
+  const { turn, updatedAt } = runtimeState.sessions[sessionId] ?? {};
+  if (turn) runtimeState.sessions[sessionId] = { turn, updatedAt };
+  else delete runtimeState.sessions[sessionId];
+}
+
 export function pruneSessions(runtimeState) {
   const now = nowEpochSeconds();
   for (const [sessionId, session] of Object.entries(runtimeState.sessions)) {
     const updatedAt = Number.isFinite(session.updatedAt) ? session.updatedAt : 0;
-    if (now - updatedAt > MAX_SESSION_AGE_SECONDS) {
+    if (now - updatedAt > TURN_KEPT_SECONDS) {
       delete runtimeState.sessions[sessionId];
+      continue;
+    }
+    if (now - updatedAt > MAX_SESSION_AGE_SECONDS) {
+      endSession(runtimeState, sessionId);
       continue;
     }
     const expiresAt = Number.isFinite(session.expiresAt) ? session.expiresAt : 0;

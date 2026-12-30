@@ -26,7 +26,7 @@ Older versions sent hooks for the first three rows only. On Codex 0.125.0 the re
 
 Codex sends only the command text in `tool_input`. These options of `exec_command` are not in it:
 
-- `workdir`
+- `workdir`, `environment_id`
 - `shell`, `login`, `tty`
 - `timeout_ms`, `yield_time_ms`, `max_output_tokens`
 - `sandbox_permissions`, `additional_permissions`, `prefix_rule`, `justification`
@@ -36,7 +36,7 @@ For a local command Codex puts the resolved `workdir` in the hook's `cwd`. For a
 What follows for ArmorCodex:
 
 - A planned command matches in any directory. If the directory matters, put it in the command: `git -C /srv/app status`.
-- A policy rule on `Bash` can test the command and cannot test the directory or the options above.
+- A policy rule on `Bash` can test the command and cannot test the directory, the environment or the options above.
 - The audit row of a shell call holds the command without the directory or those options.
 
 ## Other Limits

@@ -27,7 +27,7 @@ function truncateField(row, field) {
   const originalBytes = Buffer.byteLength(text, "utf8");
   let keep = text.length;
   for (;;) {
-    const preview = text.slice(0, keep);
+    const preview = text.slice(0, keep).toWellFormed();
     const next = { ...row, [field]: CUT[field](value, originalBytes, preview) };
     const excess = jsonBytes(next) - ROW_BUDGET_BYTES;
     if (excess <= 0 || keep === 0) return next;

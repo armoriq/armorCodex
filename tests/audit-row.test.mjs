@@ -133,10 +133,18 @@ test("a failed call with a long error leaves its row, with the error cut", async
   assert.deepEqual([row.status, row.input.command], ["failed", "ls"]);
 });
 
+// regression: #423
 test("a long reason from Monitor is cut by its bytes", () => {
   const row = fitAuditRow({ tool: "Bash", input: { a: "x".repeat(900) }, would_be_reason: "é".repeat(1000), error_message: "é".repeat(800) });
   assert.ok(Buffer.byteLength(JSON.stringify(row)) < QUEUE_LINE_CAP);
   assert.match(row.would_be_reason, / \[cut, 2000 bytes\]$/);
+});
+
+test("a cut never leaves half of an emoji", () => {
+  for (const start of ["", "x", "xx", "xxx"]) {
+    const row = fitAuditRow({ tool: "Bash", error_message: start + "😀".repeat(2000) });
+    assert.ok(row.error_message.isWellFormed(), JSON.stringify(row.error_message.slice(-30)));
+  }
 });
 
 test("an oversized tool output is cut to fit and marked truncated", async () => {
