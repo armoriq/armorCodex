@@ -493,6 +493,8 @@ export async function handlePreToolUse(input, config) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
   const toolInput = ruleInput(input.tool_input);
+  // The plan checks keep comparing the shortened copy, as before.
+  const plannedInput = sanitizeParams(input.tool_input, config.sanitize);
   if (!toolName) {
     // Missing tool_name on a PreToolUse event means the payload shape is
     // unexpected. Fail-closed in enforce mode instead of silently allowing.
@@ -626,7 +628,7 @@ export async function handlePreToolUse(input, config) {
     const tokenCheck = checkIntentTokenPlan({
       intentTokenRaw,
       toolName,
-      toolParams: toolInput
+      toolParams: plannedInput
     });
     if (tokenCheck.matched) {
       tokenCheckMatched = true;
@@ -659,7 +661,7 @@ export async function handlePreToolUse(input, config) {
     const localCheck = checkToolAgainstPlan({
       plan: localPlan,
       toolName,
-      toolInput
+      toolInput: plannedInput
     });
     if (localCheck.allowed) {
       localPlanMatched = true;
