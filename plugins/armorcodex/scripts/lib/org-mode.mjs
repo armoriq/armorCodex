@@ -38,6 +38,14 @@ export function orgMonitorFor(config, env = process.env) {
 export const orgMonitorNoticesFor = (config, env = process.env) =>
   orgMonitorFor(config, env) && cachedOrg(config).notices;
 
+const LOGGED_ONLY = "rules are logged, not enforced";
+
+export function workspaceModeLabel(config, env = process.env) {
+  if (config.orgMonitor) return `${config.orgMonitorNotices ? "Show in chat" : "Quiet"} (${LOGGED_ONLY})`;
+  if (orgModeForced(env)) return "Block (ARMORIQ_ORG_MODE=enforce on this machine)";
+  return orgModeKnown(config) ? "Block" : "Block (ArmorIQ has not confirmed this workspace's mode yet)";
+}
+
 const modeNotRead = (why) => process.stderr.write(`[armorcodex] workspace mode not read: ${why}\n`);
 
 export async function refreshOrgMode(config) {
