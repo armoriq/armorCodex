@@ -220,7 +220,9 @@ test("a path longer than the system allows is still checked", async () => {
     `cd ${detour}${home}/.codex; rm hooks.json`,
     `cd ${detour}${data()}; echo x > last-clean.txt`,
     `mv policy.json "$(printf ${"x".repeat(5000)})"`,
-    `rm ${data()}/${"z/".repeat(3000)}`
+    `rm ${data()}/${"z/".repeat(3000)}`,
+    `cp hooks.json ~/.code[x${"y".repeat(5000)}]/`,
+    `cp notes.txt "$(printf ${"x".repeat(5000)})"`
   ]) {
     assert.equal(await toolDecision("Bash", { command }), "deny", command.slice(-60));
   }
