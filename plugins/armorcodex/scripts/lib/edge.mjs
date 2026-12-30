@@ -38,7 +38,7 @@ function createEdge(config, inProcessHook) {
     if (!edgeErrorShown) {
       edgeErrorShown = true;
       process.stderr.write(
-        `[armorcodex] ArmorIQ settings rejected, so enforce mode blocks every tool call until this is fixed: ${error?.message ?? error}\n`
+        `[armorcodex] ArmorIQ settings rejected: ${error?.message ?? error}. Enforce blocks every Bash, apply_patch and MCP call until this is fixed; Monitor lets them run\n`
       );
     }
     if (typeof error === "object" && error !== null) reported.add(error);
