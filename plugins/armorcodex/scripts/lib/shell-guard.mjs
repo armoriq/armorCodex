@@ -208,8 +208,11 @@ function destinations(args) {
   const { files, targetDir } = operands(args);
   const dest = targetDir ?? files.at(-1);
   if (!dest) return [];
-  if (dest.length > PATH_MAX) return [dest];
   const sources = targetDir ? files : files.slice(0, -1);
+  if (dest.length > PATH_MAX) {
+    // Too long as written. An expansion can still come out short, so its directory is unknown.
+    return SPECIAL.test(dest) ? [dest, ...sources.map((s) => `$/${path.basename(s)}`)] : [dest];
+  }
   return [dest, ...sources.map((s) => path.join(dest, path.basename(s)))];
 }
 
@@ -266,7 +269,10 @@ const SPECIAL = /[$`*?[]/;
 let realPaths = new Map();
 
 function realPath(target) {
-  if (target.length > PATH_MAX) return target;
+  if (target.length > PATH_MAX) {
+    const cut = target.lastIndexOf("/", PATH_MAX);
+    return cut > 0 ? realPath(target.slice(0, cut)) + target.slice(cut) : target;
+  }
   const missing = [];
   let current = target;
   let real = realPaths.get(current);
@@ -292,9 +298,8 @@ function realPath(target) {
 }
 
 function absoluteOf(word, base) {
-  if (word.length > PATH_MAX || base?.length > PATH_MAX) return null;
-  if (path.isAbsolute(word)) return realPath(path.resolve(word));
-  return base ? realPath(path.resolve(base, word)) : null;
+  if (!base && !path.isAbsolute(word)) return null;
+  return realPath(path.resolve(base ?? "/", word));
 }
 
 function resolveWord(word, base) {
@@ -388,7 +393,8 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
 function changeDir([, ...args], base) {
   const dir = args.find((a) => !/^-[LPe@]+$/.test(a));
   if (dir === undefined) return homedir();
-  return /^[-+]/.test(dir) ? null : resolveWord(dir, base);
+  const next = /^[-+]/.test(dir) ? null : resolveWord(dir, base);
+  return next?.length > PATH_MAX ? null : next;
 }
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));

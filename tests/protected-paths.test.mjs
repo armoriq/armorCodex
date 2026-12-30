@@ -214,6 +214,19 @@ test("the shell check is bounded and still answers at the size limit", async () 
   assert.match(request.hookSpecificOutput.decision.message, /longer than 131072 characters/);
 });
 
+test("a path longer than the system allows is still checked", async () => {
+  const detour = "/tmp/..".repeat(1500);
+  for (const command of [
+    `cd ${detour}${home}/.codex; rm hooks.json`,
+    `cd ${detour}${data()}; echo x > last-clean.txt`,
+    `mv policy.json "$(printf ${"x".repeat(5000)})"`,
+    `rm ${data()}/${"z/".repeat(3000)}`
+  ]) {
+    assert.equal(await toolDecision("Bash", { command }), "deny", command.slice(-60));
+  }
+  assert.equal(await toolDecision("Bash", { command: `cd ${detour}${workDir}; rm notes.txt` }), "allow");
+});
+
 test("a glob with many stars or a broken class is answered", async () => {
   assert.equal(await toolDecision("Bash", { command: `rm ${data()}/${"*".repeat(3)}p${"*o*l".repeat(6)}*` }), "deny");
   assert.equal(await toolDecision("Bash", { command: "rm build/[z-a] [[[" }), "allow");
