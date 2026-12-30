@@ -74,6 +74,7 @@ test("the example the agent is shown registers, and the calls it describes pass"
   );
 });
 
+// regression: #403
 test("a redacted secret leaves only the marker", () => {
   assert.equal(redactSecrets(`export K=AKIA${"A".repeat(16)}`), "export K=<redacted>");
 });

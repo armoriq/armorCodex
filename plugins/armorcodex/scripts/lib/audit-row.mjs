@@ -12,7 +12,6 @@ const fieldBytes = (row, field) => Buffer.byteLength(JSON.stringify(row[field] ?
 function truncateField(row, field) {
   const json = JSON.stringify(row[field]);
   const originalBytes = Buffer.byteLength(json, "utf8");
-  // A larger value under this name is the call's own data and is cut like the rest.
   const added = field === "input" && isPlainObject(row.input) && fieldBytes(row.input, "armoriq_plan") <= MAX_ADDED_BYTES;
   const plan = added ? row.input.armoriq_plan : undefined;
   let keep = json.length;
