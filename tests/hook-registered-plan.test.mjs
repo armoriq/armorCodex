@@ -144,7 +144,7 @@ test("PreToolUse decides on the recorded plan while its token is pending and den
   const ok = /Backend: no failed call recorded/;
   const rows = [
     ["pending", null, "pending", null, 0, ok],
-    ["pending past the deadline", overdue, "pending", /has not issued this session's token within 60 s/, 0, /Intent token: ArmorIQ has not issued/],
+    ["pending past the deadline", overdue, "pending", /has not issued this session's token within 60 s\..* or run `armor status`$/, 0, /Intent token: ArmorIQ has not issued/],
     ["a 400", minted({ status: 400, body: { message: "plan has no steps" } }), "refused", /refused to issue this session's token \(HTTP 400: plan has no steps\)\. Register/, 1, /no failed call recorded[^]*Intent token: ArmorIQ refused .*HTTP 400/],
     ["a 401 with a reason", minted({ status: 401, body: { reason: "expired" } }), "refused", /key_rejected/, 1, /Backend: rejected the stored key \(401\)/],
     ["a 403 with no reason", minted({ status: 403, body: { message: "policy forbids" } }), "pending", null, 1, /Backend: unreachable/],

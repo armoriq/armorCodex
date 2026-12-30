@@ -188,7 +188,7 @@ async function run() {
     {
       title: "Policy Command",
       description:
-        "Run a structured ArmorCodex /armor policy command. Read and stage are allowed (e.g. 'policy list', 'policy view', 'policy add deny bash', 'policy default deny', 'policy template lockdown'). Applying is human-only: 'confirm'/'yes' are rejected here and must be done from the terminal with armor policy confirm <id>.",
+        "Run a structured ArmorCodex armor policy command. Read and stage are allowed (e.g. 'policy list', 'policy view', 'policy add deny bash', 'policy default deny', 'policy template lockdown'). Applying is human-only: 'confirm'/'yes' are rejected here and must be done from the terminal with armor policy confirm <id>.",
       inputSchema: {
         command: z.string().min(1)
       },

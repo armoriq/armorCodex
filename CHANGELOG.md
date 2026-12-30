@@ -4,6 +4,13 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-31
+
+### Fixed
+- Block reasons now point to `armor status` instead of `/armor status`, which Codex 0.180 rejects as an unknown command before ArmorCodex sees it.
+- `armor` on its own shows the command help instead of going to the model, and the help lists `armor status`.
+- `armor status` shows the workspace mode: Quiet, Show in chat or Block, and whether `ARMORIQ_ORG_MODE=enforce` or an unconfirmed mode put it in Block.
+
 ## [0.4.0] - 2026-12-29
 
 ### Changed
