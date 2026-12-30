@@ -17,6 +17,7 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 - A call's own argument named `armoriq_plan` or `armoriq_policy` is kept in its audit row as `arg:armoriq_plan` or `arg:armoriq_policy`, so it is never taken for ArmorCodex's record.
 
 ### Fixed
+- Local rules read the full tool input.
 - A failed call with a long error leaves its audit row, with the error cut. Text that is not plain ASCII keeps its preview when a row is cut (#423).
 - A cut input keeps the policy record and the plan record, and a long argument name no longer loses the row (#406).
 - A Codex session keeps its turn count: over an hour after its token expired, where it keeps its plan too, and when it is resumed within 30 days (#408).
