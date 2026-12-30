@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeF
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
-import { handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { handlePermissionRequest, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-home-"));
 const workDir = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-work-"));
@@ -186,6 +186,37 @@ test("a symlink in the workspace that points at policy.json does not get past th
   assert.equal(await decision("echo '{}' > settings.json"), "deny");
   assert.equal(await toolDecision("apply_patch", patch("*** Update File: settings.json")), "deny");
   assert.equal(readFileSync(link, "utf8"), "{}");
+});
+
+test("the shell check is bounded and still answers at the size limit", async () => {
+  const limit = 131_072;
+  const fill = (unit, start = "") => (start + unit.repeat(limit)).slice(0, limit);
+  const started = performance.now();
+  for (const command of [
+    fill("cd a;"),
+    `echo a${" ".repeat(limit - 10)}b`,
+    fill("$("),
+    fill("${"),
+    fill("$(a) "),
+    fill("xargs a;"),
+    fill("a/", "rm "),
+    fill("b ", `cd ${"a/".repeat(400)}; rm `),
+    fill("[", "rm ")
+  ]) {
+    assert.equal(await toolDecision("Bash", { command }), "allow", command.slice(0, 20));
+  }
+  assert.ok(performance.now() - started < 30_000, `${Math.round(performance.now() - started)} ms`);
+
+  const end = `; rm ${data()}/policy.json`;
+  assert.equal(await toolDecision("Bash", { command: `echo ${"x".repeat(limit - 5 - end.length)}${end}` }), "deny");
+  assert.equal(await toolDecision("Bash", { command: "x".repeat(limit + 1) }), "deny");
+  const request = await handlePermissionRequest({ session_id: "guard", tool_name: "Bash", tool_input: { command: "x".repeat(limit + 1) } }, config);
+  assert.match(request.hookSpecificOutput.decision.message, /longer than 131072 characters/);
+});
+
+test("a glob with many stars or a broken class is answered", async () => {
+  assert.equal(await toolDecision("Bash", { command: `rm ${data()}/${"*".repeat(3)}p${"*o*l".repeat(6)}*` }), "deny");
+  assert.equal(await toolDecision("Bash", { command: "rm build/[z-a] [[[" }), "allow");
 });
 
 test("the guard matches through a symlinked temp directory", async () => {

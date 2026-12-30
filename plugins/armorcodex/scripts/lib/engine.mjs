@@ -159,6 +159,14 @@ function hostPaths() {
   return [defaultInstallHome(), path.join(codexHome, "config.toml"), path.join(codexHome, "hooks.json")];
 }
 
+// Linux refuses a longer single argument (MAX_ARG_STRLEN), so such a command could not run there.
+const MAX_COMMAND_CHARS = 131_072;
+
+function commandTooLongReason(toolName, toolInput) {
+  if (normalizeToolName(toolName) !== "bash" || !(toolInput?.command?.length > MAX_COMMAND_CHARS)) return "";
+  return `ArmorCodex: this command is longer than ${MAX_COMMAND_CHARS} characters, so it cannot be checked. Write the content to a file with apply_patch, then run a short command on it.`;
+}
+
 function protectedWriteReason(norm, toolInput, cwd, config) {
   const protectedPaths = [
     config.dataDir,
@@ -178,11 +186,11 @@ function protectedWriteReason(norm, toolInput, cwd, config) {
   }
   if (norm === "apply_patch") {
     const names = new Set(protectedPaths.map((entry) => path.basename(entry)));
-    const hit = patchTargets(toolInput).some((target) => {
-      const everyPath = [...protectedPaths, ...exactPaths];
-      if (path.isAbsolute(target)) return isProtectedPath(target, everyPath);
-      return cwd ? isProtectedPath(path.resolve(cwd, target), everyPath) : names.has(path.basename(target));
-    });
+    const targets = patchTargets(toolInput);
+    const placed = targets.filter((target) => cwd || path.isAbsolute(target)).map((target) => path.resolve(cwd ?? "/", target));
+    const hit =
+      isProtectedPath(placed, [...protectedPaths, ...exactPaths]) ||
+      (!cwd && targets.some((target) => !path.isAbsolute(target) && names.has(path.basename(target))));
     if (hit) {
       return "ArmorCodex: apply_patch cannot change ArmorCodex policy, state or credential files, or Codex's hook settings. Use policy_update, which stages a change for the user to confirm.";
     }
@@ -515,7 +523,7 @@ export async function handlePreToolUse(input, config) {
   }
 
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
-  const protectedWrite = protectedWriteReason(norm, input.tool_input, cwd, config);
+  const protectedWrite = commandTooLongReason(toolName, input.tool_input) || protectedWriteReason(norm, input.tool_input, cwd, config);
   if (protectedWrite) return blockAndAudit(input, config, protectedWrite);
 
   const gate = await postureGate(input, config, toolName);
@@ -630,6 +638,8 @@ export async function handlePermissionRequest(input, config) {
   if (!toolName || config.orgMonitor) {
     return null;
   }
+  const tooLong = commandTooLongReason(toolName, input.tool_input);
+  if (tooLong) return denyPermissionRequest(tooLong);
 
   const { decision } = await decidePolicy(input, config, toolName, toolInput, { logShadows: false });
   if (decision.verdict === "hold") {

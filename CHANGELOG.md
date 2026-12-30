@@ -20,6 +20,9 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 - A failed call with a long error leaves its audit row, with the error cut. Text that is not plain ASCII keeps its preview when a row is cut (#423).
 - A cut input keeps the policy record and the plan record, and a long argument name no longer loses the row (#406).
 - A Codex session keeps its turn count: over an hour after its token expired, where it keeps its plan too, and when it is resumed within 30 days (#408).
+- The shell check takes bounded time. A command over 131,072 characters is refused with a reason.
+- The installer sets `onFailure: "block"` on the PreToolUse and PermissionRequest hooks. Codex versions without that setting ignore it.
+- A policy file with a rule that cannot be read denies tool calls and says why.
 
 ## [0.4.1] - 2026-12-31
 

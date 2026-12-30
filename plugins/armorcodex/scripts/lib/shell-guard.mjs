@@ -94,8 +94,19 @@ const INTERPRETERS = new Set([
   "ruby",
 ]);
 const EXPANSION = /\$(?!HOME\b|\{HOME\})[\w{(]|`/;
-const TOKEN =
-  /[ \t]*(?:(&&|\|\||&>>?|\d*>&(?:\d+|-)|\d*>>?\|?|\d*<<<|\d*<<-?|\d*<&(?:\d+|-)|\d*<>?|[;|&\n(){}])|((?:\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|"(?:\\.|[^"\\])*"|'[^']*'|\\[^]|[^\s"'`\\;&|<>(){}$]|\$)+))/y;
+const OPERATOR =
+  /&&|\|\||&>>?|\d*>&(?:\d+|-)|\d*>>?\|?|\d*<<<|\d*<<-?|\d*<&(?:\d+|-)|\d*<>?|[;|&\n(){}]/.source;
+const WORD_PART = /`[^`]*`|"(?:\\.|[^"\\])*"|'[^']*'|\\[^]|[^\s"'`\\;&|<>(){}$]|\$/.source;
+const BRACES = /\$\{[^}]*\}/.source;
+const PARENS = /\$\([^)]*\)/.source;
+const tokenPattern = (...expansions) =>
+  new RegExp(`[ \\t]*(?:(${OPERATOR})|((?:${[...expansions, WORD_PART].join("|")})+))`, "y");
+const TOKEN = tokenPattern(BRACES, PARENS);
+const TOKEN_BRACES = tokenPattern(BRACES);
+const TOKEN_PARENS = tokenPattern(PARENS);
+const TOKEN_PLAIN = tokenPattern();
+// No system opens a longer path.
+const PATH_MAX = 4096;
 
 const WRAPPERS = {
   sudo: { withValue: new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U"]) },
@@ -121,12 +132,21 @@ const unquote = (raw) =>
   );
 
 function lex(command) {
-  const text = command.replace(/[ \t]+$/, "");
+  let end = command.length;
+  while (command[end - 1] === " " || command[end - 1] === "\t") end--;
+  const text = command.slice(0, end);
   const tokens = [];
-  TOKEN.lastIndex = 0;
-  while (TOKEN.lastIndex < text.length) {
-    const m = TOKEN.exec(text);
+  const lastBrace = text.lastIndexOf("}");
+  const lastParen = text.lastIndexOf(")");
+  let at = 0;
+  while (at < text.length) {
+    // An expansion with no closer left is not tried, since each one would scan to the end.
+    const withParens = at < lastParen;
+    const pattern = at < lastBrace ? (withParens ? TOKEN : TOKEN_BRACES) : withParens ? TOKEN_PARENS : TOKEN_PLAIN;
+    pattern.lastIndex = at;
+    const m = pattern.exec(text);
     if (!m) return null;
+    at = pattern.lastIndex;
     tokens.push(m[1] !== undefined ? { op: m[1] } : { word: unquote(m[2]) });
   }
   return tokens;
@@ -188,6 +208,7 @@ function destinations(args) {
   const { files, targetDir } = operands(args);
   const dest = targetDir ?? files.at(-1);
   if (!dest) return [];
+  if (dest.length > PATH_MAX) return [dest];
   const sources = targetDir ? files : files.slice(0, -1);
   return [dest, ...sources.map((s) => path.join(dest, path.basename(s)))];
 }
@@ -241,22 +262,37 @@ function containsPath(text, target) {
 
 const SPECIAL = /[$`*?[]/;
 
+// Kept for one check only, so a link that changes later is read again.
+let realPaths = new Map();
+
 function realPath(target) {
-  const tail = [];
+  if (target.length > PATH_MAX) return target;
+  const missing = [];
   let current = target;
-  for (;;) {
+  let real = realPaths.get(current);
+  while (real === undefined) {
     try {
-      return path.join(realpathSync(current), ...tail);
+      real = realpathSync(current);
+      realPaths.set(current, real);
     } catch {
       const parent = path.dirname(current);
       if (parent === current) return target;
-      tail.unshift(path.basename(current));
+      missing.push(path.basename(current));
       current = parent;
+      real = realPaths.get(current);
     }
   }
+  while (missing.length) {
+    const name = missing.pop();
+    current = path.join(current, name);
+    real = path.join(real, name);
+    realPaths.set(current, real);
+  }
+  return real;
 }
 
 function absoluteOf(word, base) {
+  if (word.length > PATH_MAX || base?.length > PATH_MAX) return null;
   if (path.isAbsolute(word)) return realPath(path.resolve(word));
   return base ? realPath(path.resolve(base, word)) : null;
 }
@@ -266,23 +302,61 @@ function resolveWord(word, base) {
   return SPECIAL.test(expanded) ? null : absoluteOf(expanded, base);
 }
 
-function globRegex(pattern) {
-  let source = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    const close = c === "[" ? pattern.indexOf("]", i + 2) : -1;
-    if (pattern[i - 1] === "/" && (c === "*" || c === "?" || close !== -1)) source += "(?!\\.)";
-    if (c === "*") source += "[^/]*";
-    else if (c === "?") source += "[^/]";
-    else if (close !== -1) {
-      source += `[${pattern
-        .slice(i + 1, close)
-        .replace(/^!/, "^")
-        .replace(/\\/g, "\\\\")}]`;
-      i = close;
-    } else source += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function charClass(body) {
+  try {
+    return new RegExp(`^[${body.replace(/^!/, "^").replace(/\\/g, "\\\\")}]$`);
+  } catch {
+    return /^/;
   }
-  return new RegExp(`^${source}$`);
+}
+
+function globParts(segment) {
+  const parts = [];
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    const close = c === "[" ? segment.indexOf("]", i + 2) : -1;
+    if (c === "*") {
+      if (parts.at(-1) !== "*") parts.push("*");
+    } else if (c === "?") parts.push(/^/);
+    else if (close !== -1) {
+      parts.push(charClass(segment.slice(i + 1, close)));
+      i = close;
+    } else parts.push({ test: (char) => char === c });
+  }
+  return parts;
+}
+
+/** One path segment against its pattern. Only the last star is ever retried. */
+function segmentMatches(parts, name) {
+  let p = 0;
+  let n = 0;
+  let star = -1;
+  let resume = 0;
+  while (n < name.length) {
+    if (parts[p] === "*") {
+      star = p++;
+      resume = n;
+    } else if (parts[p]?.test(name[n])) {
+      p++;
+      n++;
+    } else if (star !== -1) {
+      p = star + 1;
+      n = ++resume;
+    } else return false;
+  }
+  while (parts[p] === "*") p++;
+  return p === parts.length;
+}
+
+function globMatcher(pattern) {
+  const segments = pattern.split("/").map((segment) => ({ parts: globParts(segment), hidden: !/^[*?[]/.test(segment) }));
+  return (target) => {
+    const names = target.split("/");
+    return (
+      names.length === segments.length &&
+      names.every((name, i) => (segments[i].hidden || !name.startsWith(".")) && segmentMatches(segments[i].parts, name))
+    );
+  };
 }
 
 function lineage(target) {
@@ -307,8 +381,8 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
         (head !== "" || path.dirname(p) === dir)
     );
   }
-  const regex = globRegex(path.join(dir, expanded.slice(slash + 1)));
-  return resolvedProtected.some((p) => (wholeTree ? lineage(p) : [p]).some((c) => regex.test(c)));
+  const matches = globMatcher(path.join(dir, expanded.slice(slash + 1)));
+  return resolvedProtected.some((p) => (wholeTree ? lineage(p) : [p]).some(matches));
 }
 
 function changeDir([, ...args], base) {
@@ -323,8 +397,15 @@ const isUnder = (target, protectedPath) =>
   target === protectedPath ||
   target.startsWith(protectedPath.endsWith(path.sep) ? protectedPath : protectedPath + path.sep);
 
-export const isProtectedPath = (target, protectedPaths) =>
-  protectedPaths.some((p) => isUnder(realPath(path.resolve(target)), realPath(path.resolve(p))));
+/** Whether any of these paths is, or is inside, a protected one. */
+export function isProtectedPath(targets, protectedPaths) {
+  realPaths = new Map();
+  const resolved = protectedPaths.map((p) => realPath(path.resolve(p)));
+  return targets.some((target) => {
+    const real = realPath(path.resolve(target));
+    return resolved.some((p) => isUnder(real, p));
+  });
+}
 
 function innerCommands(cmd, redirects) {
   const inner = [];
@@ -340,6 +421,7 @@ function innerCommands(cmd, redirects) {
 }
 
 export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exactPaths = []) {
+  realPaths = new Map();
   const everyPath = [...protectedPaths, ...exactPaths];
   const resolvedProtected = everyPath.map((p) => realPath(path.resolve(p)));
   const basenames = stateNames(protectedPaths);
@@ -367,9 +449,14 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     if (!target) return mentions(word);
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
+  return writesOneOf(command, cwd, { namesLiterally, fragments, mentions, names, hits }, depth);
+}
+
+function writesOneOf(command, cwd, check, depth) {
+  const { namesLiterally, fragments, mentions, names, hits } = check;
   const tokens = lex(command);
   if (!tokens) return command.split(/[\s"'=<>]+/).some(mentions);
-  const words = wordsOf(tokens);
+  const mentioned = wordsOf(tokens).some(mentions);
   const commands = simpleCommands(tokens);
   const dynamic =
     EXPANSION.test(command) ||
@@ -383,12 +470,12 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     const { argv: cmd, stdin } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");
     if (cmd[0] === "cd" || cmd[0] === "pushd") base = changeDir(cmd, base);
-    if (stdin && !READ_ONLY.has(name) && words.some(mentions)) return true;
+    if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, base))) return true;
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, base))) return true;
     if (
       depth < MAX_DEPTH &&
-      innerCommands(cmd, redirects).some((inner) => writesProtectedPath(inner, base, protectedPaths, depth + 1, exactPaths))
+      innerCommands(cmd, redirects).some((inner) => writesOneOf(inner, base, check, depth + 1))
     )
       return true;
   }
