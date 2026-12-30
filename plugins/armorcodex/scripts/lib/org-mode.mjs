@@ -16,8 +16,8 @@ function cachedOrg(config) {
   if (!tag) return UNKNOWN;
   try {
     const { mode, notices, login } = JSON.parse(readFileSync(modeFile(config.dataDir), "utf8"));
-    if (login !== tag) return UNKNOWN;
-    return { mode: ORG_MODES.has(mode) ? mode : null, notices: notices === true };
+    if (login !== undefined && login !== tag) return UNKNOWN;
+    return { mode: ORG_MODES.has(mode) ? mode : null, notices: notices === true, confirmed: login === tag };
   } catch {
     return UNKNOWN;
   }
@@ -25,7 +25,10 @@ function cachedOrg(config) {
 
 export const orgModeForced = (env = process.env) => env.ARMORIQ_ORG_MODE?.trim() === "enforce";
 
-export const orgModeKnown = (config) => cachedOrg(config).mode !== null;
+export const orgModeKnown = (config) => {
+  const { mode, confirmed } = cachedOrg(config);
+  return mode !== null && confirmed;
+};
 
 export function orgMonitorFor(config, env = process.env) {
   if (orgModeForced(env)) return false;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, statSync, utimesSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -53,6 +54,11 @@ export function edgeFor(config, { inProcessHook }) {
 
 export function loginTagOf(config) {
   if (!config.apiKey || !config.backendEndpoint) return null;
+  return createHash("sha256").update(`${config.backendEndpoint}\n${config.apiKey}`).digest("hex").slice(0, 16);
+}
+
+export function postureTagOf(config) {
+  if (!config.apiKey || !config.backendEndpoint) return null;
   try {
     const edge = edgeFor(config, { inProcessHook: true });
     return edge.kind === "ready" ? edge.loginTag : null;
@@ -72,12 +78,12 @@ function recordedAt(file) {
 }
 
 export function postureRecordedAt(config) {
-  const tag = loginTagOf(config);
+  const tag = postureTagOf(config);
   return tag ? recordedAt(postureFile(config, tag)) : null;
 }
 
 export function noteOutcome(config, outcome, startedAt = Date.now()) {
-  const tag = loginTagOf(config);
+  const tag = postureTagOf(config);
   if (!tag) return;
   const file = postureFile(config, tag);
   try {

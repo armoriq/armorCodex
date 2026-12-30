@@ -40,7 +40,7 @@ async function setup(t, answer, extraEnv = {}, { localRule = true, cachedMode = 
   const rules = localRule ? [{ id: "no-bash", action: "deny", tool: "Bash" }] : [];
   fs.writeFileSync(path.join(dataDir, "policy.json"), JSON.stringify({ version: 1, policy: { rules }, history: [] }));
   if (cachedMode) {
-    const login = cachedLogin ?? loginTag(proxy.url);
+    const login = cachedLogin === "none" ? undefined : (cachedLogin ?? loginTag(proxy.url));
     fs.writeFileSync(path.join(dataDir, "org-mode.json"), JSON.stringify({ mode: cachedMode, notices: false, login }));
   }
   const env = {
@@ -252,18 +252,32 @@ for (const [name, call, broken, logged] of [
   });
 }
 
-for (const [name, answer, cachedMode, cachedLogin, profileStatus, decision] of [
+for (const [name, answer, cachedMode, cachedLogin, profileStatus, decision, extraEnv = {}] of [
   ["a failed fetch keeps a cached Block", { enforcementMode: "shadow" }, "enforce", null, 500, "deny"],
   ["a failed fetch keeps a cached Quiet", { enforcementMode: "enforce" }, "shadow", null, 500, null],
   ["no cache and a failed fetch enforces", { enforcementMode: "enforce" }, null, null, 500, "deny"],
-  ["another login's cached Quiet with a failed fetch enforces", { enforcementMode: "shadow" }, "shadow", "0123456789abcdef", 500, "deny"]
+  ["another login's cached Quiet with a failed fetch enforces", { enforcementMode: "shadow" }, "shadow", "0123456789abcdef", 500, "deny"],
+  ["a 0.3.11 cached Quiet with no login and a failed fetch keeps Quiet", { enforcementMode: "enforce" }, "shadow", "none", 500, null],
+  ["a 0.3.11 cached Quiet with no login is replaced by the server's Block", { enforcementMode: "enforce" }, "shadow", "none", 200, "deny"],
+  ["a cached Quiet with IAP_ENDPOINT still set keeps Quiet", { enforcementMode: "shadow" }, "shadow", null, 200, null, { IAP_ENDPOINT: "https://iap.example.invalid", ARMORIQ_CSRG_URL: "" }],
+  ["a cached Quiet with PROXY_ENDPOINT still set keeps Quiet", { enforcementMode: "shadow" }, "shadow", null, 200, null, { PROXY_ENDPOINT: "https://proxy.example.invalid" }]
 ]) {
   test(`the workspace mode: ${name}`, async (t) => {
-    const { env } = await setup(t, answer, {}, { cachedMode, cachedLogin, profileStatus });
+    const { env } = await setup(t, answer, extraEnv, { cachedMode, cachedLogin, profileStatus });
     const { pre } = await session(env);
     assert.equal(pre?.hookSpecificOutput?.permissionDecision ?? null, decision);
   });
 }
+
+test("a call with IAP_ENDPOINT still set leaves other Block sessions on the same login running", async (t) => {
+  const { env } = await setup(t, { enforcementMode: "enforce" }, { ARMORCODEX_INTENT_REQUIRED: "false" }, { localRule: false });
+  await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+  const stale = { ...env, IAP_ENDPOINT: "https://iap.example.invalid", ARMORIQ_CSRG_URL: "" };
+  await hook(stale, { hook_event_name: "SessionStart", source: "startup", session_id: "s-stale" });
+  const denied = await hook(stale, { hook_event_name: "PreToolUse", ...bash, session_id: "s-stale" });
+  assert.match(denied?.hookSpecificOutput?.permissionDecisionReason ?? "", /IAP_ENDPOINT was renamed/);
+  assert.equal(await hook(env, { hook_event_name: "PreToolUse", ...bash }), null);
+});
 
 for (const [name, answer, expected] of [
   ["Quiet lets it through", { enforcementMode: "shadow" }, null],
