@@ -219,18 +219,17 @@ export function matchParams(ruleParams, toolInput) {
   return { matched: true, missingKeys: [] };
 }
 
-export function matchesAnyStringField(spec, toolInput, depth = 0) {
-  if (depth > 4) return false;
+export function matchesAnyStringField(spec, toolInput) {
   if (toolInput === null || toolInput === undefined) return false;
   if (typeof toolInput === "string") {
     return matchesScalar(spec, toolInput);
   }
   if (Array.isArray(toolInput)) {
-    return toolInput.some((entry) => matchesAnyStringField(spec, entry, depth + 1));
+    return toolInput.some((entry) => matchesAnyStringField(spec, entry));
   }
   if (isPlainObject(toolInput)) {
     for (const value of Object.values(toolInput)) {
-      if (matchesAnyStringField(spec, value, depth + 1)) return true;
+      if (matchesAnyStringField(spec, value)) return true;
     }
   }
   return false;

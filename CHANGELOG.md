@@ -4,6 +4,11 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-31
+
+### Fixed
+- Local rules read the full tool input.
+
 ## [0.4.1] - 2026-12-31
 
 ### Fixed

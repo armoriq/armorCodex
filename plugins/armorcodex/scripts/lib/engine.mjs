@@ -246,16 +246,27 @@ async function decideV2OrBlock(config, toolName, toolInput, workspace) {
   }
 }
 
+/** What the local rules see: the input as Codex sent it. Text on its own can still match a rule. */
+const ruleInput = (toolInput) => (isPlainObject(toolInput) ? toolInput : toolInput == null ? {} : { input: toolInput });
+
+function evaluateLocalOrBlock(policy, toolName, toolParams) {
+  try {
+    return evaluatePolicy({ policy, toolName, toolParams });
+  } catch (error) {
+    return { allowed: false, effect: "forbid", reason: `local-policy-error: ${error instanceof Error ? error.message : error}` };
+  }
+}
+
 /** The org's v2 policy and the local policy file, strictest wins. */
 async function decidePolicy(input, config, toolName, toolInput, { logShadows = true } = {}) {
-  // v2 rules see the raw input: sanitizeParams truncates long values a rule could miss.
+  // Both see the whole input. sanitizeParams is only for what is logged and sent.
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
   const v2 = await decideV2OrBlock(config, toolName, input.tool_input, cwd);
   if (logShadows && v2?.shadow?.length) {
     await logShadow(config, toolName, input.session_id, v2.shadow, v2.verdict ?? "allow");
   }
   const policyState = await loadPolicyState(config.policyFile);
-  const local = evaluatePolicy({ policy: policyState.document, toolName, toolParams: toolInput });
+  const local = evaluateLocalOrBlock(policyState.document, toolName, toolInput);
   return { policyState, decision: combinePolicyDecisions(v2, local) };
 }
 
@@ -473,7 +484,7 @@ export async function handleUserPromptSubmit(input, config) {
 export async function handlePreToolUse(input, config) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = ruleInput(input.tool_input);
   if (!toolName) {
     // Missing tool_name on a PreToolUse event means the payload shape is
     // unexpected. Fail-closed in enforce mode instead of silently allowing.
@@ -679,7 +690,7 @@ export async function handlePreToolUse(input, config) {
 
 export async function handlePermissionRequest(input, config) {
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = ruleInput(input.tool_input);
   if (!toolName || config.orgMonitor) {
     return null;
   }
