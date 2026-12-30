@@ -418,7 +418,6 @@ export async function handleUserPromptSubmit(input, config) {
     return blockPrompt(formatArmorStatus(config, { queuedRows: queuedAuditRows(config), intentToken: keeperProblem(keeper) }));
   }
 
-  // --- Structured /armor policy commands (staged proposal -> confirm) ---
   if (isArmorPolicyCommand(prompt)) {
     const allowed = isPolicyUpdateAllowed(config, input);
     if (!allowed.allowed) {
@@ -576,7 +575,6 @@ export async function handlePreToolUse(input, config) {
       return denyAndAudit(input, config, reason || "ArmorCodex policy denied");
     }
     const reason = decision.code ? decision.reason : v2BlockReason(toolName, decision);
-    // The local file has always blocked in monitor mode too; v2 sharing the verdict does not change that.
     if (shouldDeny(config) || decision.localBlocks) return denyAndAudit(input, config, reason, decision.code ?? reason);
     process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
     policyRecord = await recordUnenforced(input, config, policyRecord, "block", reason);

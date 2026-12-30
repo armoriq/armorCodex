@@ -219,7 +219,7 @@ export async function keepSessions(config) {
 export function keeperProblem(keeper, now = Date.now()) {
   const state = keeper?.state;
   const register = "Register a new plan with register_intent_plan, then retry the tool";
-  const background = "It is still requested in the background; retry the tool once it arrives, or run /armor status";
+  const background = "It is still requested in the background; retry the tool once it arrives, or run `armor status`";
   const overdue = (what) =>
     now - (state.since ?? keeper.lastActivityAt ?? 0) > PENDING_DEADLINE_MS
       ? `ArmorIQ has not ${what} within ${PENDING_DEADLINE_MS / 1000} s. ${background}`

@@ -72,9 +72,9 @@ export function canonicalCommandText(prompt) {
     rest = (slash[1] || "").trim();
   } else {
     const bare = trimmed.match(
-      /^armor\s+(policy|yes|no|profile|mcp|help|list|view|add|remove|reset|default|template|confirm|cancel)\b([\s\S]*)$/i
+      /^armor(?:\s+(policy|yes|no|profile|mcp|help|list|view|add|remove|reset|default|template|confirm|cancel)\b([\s\S]*))?$/i
     );
-    if (bare) rest = `${bare[1]}${bare[2] || ""}`.trim();
+    if (bare) rest = `${bare[1] || ""}${bare[2] || ""}`.trim();
   }
   if (rest === null) return null;
   if (/^policy\b/i.test(rest)) {
@@ -318,6 +318,7 @@ function helpText() {
     "  armor mcp approve|deny <server>   - trust or block an MCP server (mcp__<server>__*)",
     "  armor mcp list                    - show MCP trust rules",
     "  armor yes | armor no             - apply or discard the staged change",
+    "  armor status                      - show sign-in, backend and workspace mode",
     "",
     `Templates: ${Object.keys(TEMPLATES).join(", ")}`,
     "Natural language still works too, e.g. `Policy new: block bash for PII`."
