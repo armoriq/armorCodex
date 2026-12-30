@@ -42,6 +42,23 @@ test("signed in, the default stays enforce so a workspace in Block blocks, also 
   assert.equal(localOnly(config).mode, "enforce");
 });
 
+test("losing the login does not leave Block; a machine last in Monitor or never signed in goes to monitor", (t) => {
+  const home = tempHome(t);
+  const modeFile = path.join(home, "data", "org-mode.json");
+  fs.mkdirSync(path.dirname(modeFile), { recursive: true });
+  for (const [content, mode] of [
+    ['{"mode":"enforce","login":"gone"}', "enforce"],
+    ["{ damaged", "enforce"],
+    ['{"mode":"shadow","login":"gone"}', "monitor"]
+  ]) {
+    fs.writeFileSync(modeFile, content);
+    assert.equal(configIn(home).mode, mode, content);
+    assert.equal(configIn(home).keepsBlock, mode === "enforce", content);
+  }
+  fs.writeFileSync(modeFile, '{"mode":"enforce"}');
+  assert.equal(configIn(home, { ARMORCODEX_MODE: "monitor" }).mode, "monitor");
+});
+
 test("a login file that cannot be read is not taken for signed out", (t) => {
   const home = tempHome(t);
   fs.mkdirSync(path.join(home, ".armoriq"), { mode: 0o700 });
@@ -83,4 +100,8 @@ test("signed out, a command without a plan runs by default, and the local policy
   fs.writeFileSync(path.join(home, "data", "policy.json"), JSON.stringify({ version: 1, policy: { rules }, history: [] }));
   assert.match(hook({}), /"permissionDecision":"deny"/);
   assert.match(hook({}, "PermissionRequest"), /"behavior":"deny"/);
+
+  fs.rmSync(path.join(home, "data", "runtime.json"), { force: true });
+  fs.mkdirSync(path.join(home, "data", "runtime.json"));
+  assert.match(hook({}), /"permissionDecision":"deny"/, "a state file that cannot be read");
 });

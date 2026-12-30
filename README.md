@@ -109,7 +109,7 @@ Core environment variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ARMORCODEX_MODE` | `monitor` signed out | Signed out: `monitor` blocks only what your local policy blocks, `enforce` also blocks calls without a plan. Signed in, leave it unset and the [workspace mode](#workspace-mode) decides |
+| `ARMORCODEX_MODE` | `monitor` signed out | Signed out: `monitor` blocks only what your local policy blocks, `enforce` also blocks calls without a plan. A machine last signed in to a workspace in Block stays on `enforce` after its login is gone, until you sign in again or set `monitor`. Signed in, leave it unset and the [workspace mode](#workspace-mode) decides |
 | `ARMORIQ_ORG_MODE` | unset | `enforce` makes this machine block whatever the workspace mode says, and while signed out unless `ARMORCODEX_MODE=monitor` |
 | `ARMORCODEX_INTENT_REQUIRED` | `true` | Require a registered intent plan before Bash |
 | `ARMORCODEX_DATA_DIR` | `~/.codex/armorcodex` | Runtime and policy storage |
@@ -136,7 +136,7 @@ Signed in, ArmorCodex follows the mode your workspace picks under **Tool calls i
 
 In Quiet and Show in chat no intent plan is required, no hold is routed to an approval, an unreachable backend blocks nothing, and Codex's own approval prompts still apply. The audit row of each such call carries `would_be`, `would_be_code` and `would_be_reason`.
 
-In every mode, a shell command or apply_patch that writes ArmorCodex's policy, state or credential files, `~/.codex/config.toml`, `~/.codex/hooks.json` or the installed plugin under `~/.armoriq/armorCodex` is blocked. Each audit row lists the local switches that turn enforcement down (for example `ARMORCODEX_MODE=monitor` or `ARMORCODEX_MCP_DENY_BY_DEFAULT=false`) under `armoriq_policy.local_overrides`.
+In every mode, a shell command or apply_patch that writes ArmorCodex's policy, state or credential files, `~/.codex/config.toml`, `~/.codex/hooks.json` or the installed plugin under `~/.armoriq/armorCodex` is blocked, and so is `armoriq logout`: sign out in your own terminal. Each audit row lists the local switches that turn enforcement down (for example `ARMORCODEX_MODE=monitor` or `ARMORCODEX_MCP_DENY_BY_DEFAULT=false`) under `armoriq_policy.local_overrides`.
 
 ### Token usage sync
 

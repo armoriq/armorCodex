@@ -23,6 +23,15 @@ function cachedOrg(config) {
   }
 }
 
+/** The last workspace mode saved here was Block, or can no longer be read. Any login counts. */
+export function lastModeWasBlock(dataDir) {
+  try {
+    return JSON.parse(readFileSync(modeFile(dataDir), "utf8")).mode !== "shadow";
+  } catch (error) {
+    return error?.code !== "ENOENT";
+  }
+}
+
 export const orgModeForced = (env = process.env) => env.ARMORIQ_ORG_MODE?.trim() === "enforce";
 
 export const orgModeKnown = (config) => {

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parseBoolean, parseInteger, parseList } from "./common.mjs";
 import { plugin } from "./edge.mjs";
-import { orgModeForced, orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
+import { lastModeWasBlock, orgModeForced, orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
 
 const BACKENDS = {
   production: "https://api.armoriq.ai",
@@ -121,11 +121,14 @@ export function withLogin(settings, env = process.env) {
   const tracing = !settings.observabilityDisabled && Boolean(apiKey);
   // Signed in, the workspace mode decides, so its Block must find "enforce" here.
   const signedOut = !apiKey && !loginDamaged(settings.backendEndpoint);
-  const defaultMode = signedOut && !orgModeForced(env) ? "monitor" : "enforce";
+  // Losing the login must not be a way out of a workspace in Block.
+  const keepsBlock = signedOut && !settings.mode && lastModeWasBlock(settings.dataDir);
+  const defaultMode = signedOut && !keepsBlock && !orgModeForced(env) ? "monitor" : "enforce";
   const orgMonitor = Boolean(apiKey) && orgMonitorFor({ ...settings, apiKey }, env);
   return {
     ...settings,
     mode: settings.mode ?? defaultMode,
+    keepsBlock,
     ...(orgMonitor && {
       intentRequired: false,
       planningEnabled: false,

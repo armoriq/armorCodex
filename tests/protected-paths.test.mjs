@@ -202,3 +202,26 @@ test("a variable target is not taken as a protected file when cwd is the home di
     assert.equal(await toolDecision("Bash", { command }, home), "allow", command);
   }
 });
+
+test("the agent cannot sign out of ArmorIQ, and other commands that name it run", async () => {
+  const decide = (command) => toolDecision("Bash", { command });
+  for (const command of [
+    "armoriq logout --product armorcodex",
+    "npx -y armoriq logout",
+    "npx @armoriq/sdk logout",
+    "node node_modules/@armoriq/sdk/dist/cli/index.js logout",
+    "sh -c 'armoriq-dev logout'",
+    "cd /tmp && env X=1 armoriq logout",
+    "armoriq $(echo logout)",
+    "echo logout | xargs armoriq",
+    "a=armoriq; $a logout",
+    "npx -y armoriq@latest logout",
+    "echo 'armoriq logout' | sh",
+    "bash <<< 'armoriq logout'"
+  ]) {
+    assert.equal(await decide(command), "deny", command);
+  }
+  for (const command of ["armoriq status", "rg armoriq $PWD", "echo armoriq logout", "git commit -m 'armoriq logout'", "npm logout", "npm install @armoriq/sdk"]) {
+    assert.equal(await decide(command), "allow", command);
+  }
+});

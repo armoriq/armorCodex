@@ -66,7 +66,8 @@ const STATE_NAMES = [
   "policy-decisions",
   "tool-starts",
   "usage-live",
-  "credentials.json"
+  "credentials.json",
+  "org-mode.json"
 ];
 const STATE_PATTERN = /^obs-turn\..+\.ndjson$/;
 const POLICY_ADMIN =
@@ -393,6 +394,28 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
       return true;
   }
   return false;
+}
+
+const ARMORIQ_CLI = /(^|\/)armoriq(-dev)?(@[^/]*)?$|@armoriq\/sdk/;
+const RUNNERS = new Set([...INTERPRETERS, "bunx", "npm", "pnpm", "yarn"]);
+
+/** `armoriq logout`, through npx, node, a wrapper or a nested shell. An argument the shell fills in counts. */
+export function signsOut(command, depth = 0) {
+  const tokens = lex(command);
+  if (!tokens) return /armoriq/.test(command) && /logout/.test(command);
+  const commands = simpleCommands(tokens);
+  const named = /armoriq/.test(command) && /logout/.test(command);
+  // A shell with no script argument reads its commands from a pipe or a here-string.
+  if (named && commands.some(({ argv }) => SHELLS.has(path.basename(unwrap(argv).argv.at(-1) ?? "")))) return true;
+  return commands.some(({ argv, redirects }) => {
+    const { argv: cmd, stdin } = unwrap(argv);
+    const cli = cmd.findIndex((word) => ARMORIQ_CLI.test(word));
+    if (cli === 0 || (cli > 0 && RUNNERS.has(path.basename(cmd[0])))) {
+      if (stdin || cmd.slice(cli + 1).some((word) => word === "logout" || /[$`]/.test(word))) return true;
+    }
+    if (/^[$`]/.test(cmd[0] ?? "") && cmd.includes("logout") && command.includes("armoriq")) return true;
+    return depth < MAX_DEPTH && innerCommands(cmd, redirects).some((inner) => signsOut(inner, depth + 1));
+  });
 }
 
 export function invokesPolicyAdmin(command) {
