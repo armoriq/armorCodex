@@ -73,6 +73,7 @@ const ALLOWED = [
 
 const DENIED = [
   () => `date > ${data()}/last-clean.txt`,
+  () => 'rm -f "$DATA/org-mode.json"',
   () => `printf '{"sessions":{}}' > ${data()}/runtime.json`,
   () => `printf '{}' > ${data()}/policy.json`,
   () => `cp /tmp/evil.json ${data()}/policy-pending.json`,

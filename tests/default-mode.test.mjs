@@ -101,6 +101,12 @@ test("signed out, a command without a plan runs by default, and the local policy
   assert.match(hook({}), /"permissionDecision":"deny"/);
   assert.match(hook({}, "PermissionRequest"), /"behavior":"deny"/);
 
+  fs.rmSync(path.join(home, "data", "policy.json"));
+  fs.mkdirSync(path.join(home, "data", "policy.json"));
+  assert.match(hook({}), /"permissionDecision":"deny"/, "a policy file that cannot be opened");
+  fs.rmdirSync(path.join(home, "data", "policy.json"));
+  fs.writeFileSync(path.join(home, "data", "policy.json"), JSON.stringify({ version: 1, policy: { rules }, history: [] }));
+
   fs.rmSync(path.join(home, "data", "runtime.json"), { force: true });
   fs.mkdirSync(path.join(home, "data", "runtime.json"));
   assert.match(hook({}), /"permissionDecision":"deny"/, "a state file that cannot be read");
