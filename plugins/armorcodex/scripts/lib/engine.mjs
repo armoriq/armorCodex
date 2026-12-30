@@ -595,14 +595,12 @@ export async function handlePreToolUse(input, config) {
       process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
       policyRecord = await recordUnenforced(input, config, policyRecord, "hold", reason);
     } else {
-      const held = await resolveHold(config, input, decision);
-      if (held.delegationId) {
-        await savePolicyRecord(config, input.tool_use_id, { ...decision.record, delegation_id: held.delegationId });
-      }
-      if (held.action !== "allow") {
-        return denyAndAudit(input, config, held.reason, held.reason, held.action === "hold" ? "held" : "blocked");
-      }
+      const denied = await askArmorIQ(config, input, decision);
+      if (denied) return denied;
     }
+  } else if (decision.unlisted && shouldDeny(config) && !config.orgMonitor) {
+    const denied = await askArmorIQ(config, input, decision, { unlisted: true });
+    if (denied) return denied;
   }
 
   const planCheckDeny = await enforcePlanCheck(input, config, session.planCheck, policyRecord);
@@ -618,6 +616,15 @@ export async function handlePreToolUse(input, config) {
   await saveRuntimeState(config.runtimeFile, runtimeState);
   await recordToolStart(config, input.tool_use_id);
   return null;
+}
+
+async function askArmorIQ(config, input, decision, options) {
+  const held = await resolveHold(config, input, decision, options);
+  if (held.delegationId) {
+    await savePolicyRecord(config, input.tool_use_id, { ...decision.record, delegation_id: held.delegationId });
+  }
+  if (held.action === "allow") return null;
+  return denyAndAudit(input, config, held.reason, held.reason, held.action === "hold" ? "held" : "blocked");
 }
 
 // ---------------------------------------------------------------------------
