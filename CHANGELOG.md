@@ -20,6 +20,10 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 - A failed call with a long error leaves its audit row, with the error cut. Text that is not plain ASCII keeps its preview when a row is cut (#423).
 - A cut input keeps the policy record and the plan record, and a long argument name no longer loses the row (#406).
 - A Codex session keeps its turn count: over an hour after its token expired, where it keeps its plan too, and when it is resumed within 30 days (#408).
+
+## [0.4.1] - 2026-12-31
+
+### Fixed
 - Block reasons now point to `armor status` instead of `/armor status`, which Codex 0.180 rejects as an unknown command before ArmorCodex sees it.
 - `armor` on its own shows the command help instead of going to the model, and the help lists `armor status`.
 - `armor status` shows the workspace mode: Quiet, Show in chat or Block, and whether `ARMORIQ_ORG_MODE=enforce` or an unconfirmed mode put it in Block.

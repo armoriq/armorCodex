@@ -1,6 +1,6 @@
 {
   "name": "armorcodex",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "ArmorIQ intent-based security enforcement for Codex: tool calls are checked against policy and the registered plan, and recorded. Web search does not reach Codex hooks. See CODEX_HARNESS_LIMITATIONS.md.",
   "author": {
     "name": "ArmorIQ",
