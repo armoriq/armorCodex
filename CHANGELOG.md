@@ -25,6 +25,8 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ### Fixed
 - Two hooks saving `runtime.json` at once no longer drop each other's changes, and a lock left by a killed hook no longer stalls every hook (#373).
+- In the session that applies the update from 0.3.11, the policy server is still 0.3.11 and its plans are not seen. A planned call is now denied with a message to restart Codex instead of a request to register the plan again (#411).
+- A workspace in Monitor stays in Monitor after the update. A leftover `IAP_ENDPOINT` or `PROXY_ENDPOINT`, or a backend that does not answer on the first hook, no longer blocks calls (#412).
 
 ## [0.3.11] - 2026-12-16
 
