@@ -50,7 +50,9 @@ export function pruneSessions(runtimeState) {
     }
     const expiresAt = Number.isFinite(session.expiresAt) ? session.expiresAt : 0;
     if (expiresAt > 0 && now - expiresAt > POST_EXPIRY_GRACE_SECONDS) {
-      delete runtimeState.sessions[sessionId];
+      // The token is of no use any more. The plan, its expiry and the turn count still decide.
+      const { keeper: _keeper, planCheck: _planCheck, ...rest } = session;
+      runtimeState.sessions[sessionId] = { ...rest, intentTokenRaw: "" };
     }
   }
 }

@@ -7,13 +7,11 @@ ArmorIQ intent-based security enforcement for OpenAI Codex. ArmorCodex asks Code
 ArmorCodex is built for the current Codex hook harness documented by OpenAI:
 
 - Hooks are discovered from `~/.codex/hooks.json` and `<repo>/.codex/hooks.json`.
-- Hooks require `[features] hooks = true` in `~/.codex/config.toml`.
-- `PreToolUse`, `PermissionRequest`, and `PostToolUse` currently emit `Bash` only.
-- Non-Bash tools such as MCP, file edits, web search, and write/apply-patch are not directly intercepted by Codex hooks today.
+- Hooks need the `hooks` feature, which is on by default.
+- Shell commands, `apply_patch`, MCP tools and the other function tools, `spawn_agent` included, reach the hooks.
+- `web_search`, `tool_search` and input typed into a running command do not. A shell hook holds the command without its directory or options.
 
-Treat ArmorCodex as a strong Bash guardrail and audit layer, not a complete boundary for every Codex capability.
-
-See [Codex harness limitations](CODEX_HARNESS_LIMITATIONS.md) for the harness gaps that need to be addressed before ArmorCodex can claim broader tool coverage.
+ArmorCodex decides and records the calls that reach its hooks. It is not a boundary for the ones that do not. [Codex harness limitations](CODEX_HARNESS_LIMITATIONS.md) has the full list.
 
 Sources: OpenAI Codex hooks docs and plugin build docs:
 https://developers.openai.com/codex/hooks

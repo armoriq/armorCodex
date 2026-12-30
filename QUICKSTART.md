@@ -5,7 +5,7 @@
 ```toml
 # ~/.codex/config.toml
 [features]
-codex_hooks = true
+hooks = true
 ```
 
 ## 2. Install Dependencies
@@ -54,6 +54,6 @@ If it finds no ArmorIQ login, it keeps the install and prints the login command 
 
 ## Current Limitation
 
-Codex hooks currently intercept Bash for `PreToolUse`, `PermissionRequest`, and `PostToolUse`. Other Codex tools are not directly gated by ArmorCodex hooks yet.
+ArmorCodex gates shell commands, `apply_patch`, MCP tools and the other function tools. `web_search`, `tool_search` and input typed into a running command do not reach its hooks.
 
-For the full list of OpenAI Codex harness limitations ArmorCodex depends on, see [Codex harness limitations](CODEX_HARNESS_LIMITATIONS.md).
+For the full list see [Codex harness limitations](CODEX_HARNESS_LIMITATIONS.md).

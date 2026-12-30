@@ -690,6 +690,12 @@ async function takeToolDuration(config, toolUseId) {
   return started > 0 ? Date.now() - started : undefined;
 }
 
+// `armoriq_plan` and `armoriq_policy` are ArmorCodex's; a call's own argument with such a name is kept as "arg:<name>".
+const withOwnNames = (inputs) =>
+  Object.fromEntries(
+    Object.entries(inputs).map(([name, value]) => [/^(arg:)*armoriq_(plan|policy)$/.test(name) ? `arg:${name}` : name, value])
+  );
+
 async function buildAuditRow(input, config, outcome, unknownStep, hold, record) {
   const toolName = input.tool_name;
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
@@ -705,13 +711,13 @@ async function buildAuditRow(input, config, outcome, unknownStep, hold, record) 
     capability: toolCapability(toolName),
     input: {
       ...withPolicyRecord(
-        redactSecrets(inputs),
+        withOwnNames(redactSecrets(inputs)),
         record ?? (await takePolicyRecord(config, input.tool_use_id)),
         hold,
         config.localOverrides
       ),
       ...(planned?.argument !== undefined && {
-        armoriq_plan: { reason: planned.reason, step: planned.step, argument: planned.argument.slice(0, 256) }
+        armoriq_plan: { reason: planned.reason, step: planned.step, argument: planned.argument.slice(0, 128) }
       })
     },
     executed_at: new Date().toISOString(),

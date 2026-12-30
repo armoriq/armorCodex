@@ -13,6 +13,13 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 - A plan and token from an earlier version are dropped on the session's next call, and Codex registers again. A Codex that was open during the update has to be restarted.
 - ArmorCodex no longer sends a policy with each mint. ArmorIQ applies its own.
 - `dev` runs on `@armoriq/sdk-dev` 1.3.0, installed under the name `@armoriq/sdk`. Its CLI is `armoriq-dev`.
+- `CODEX_HARNESS_LIMITATIONS.md` describes Codex 0.180.0: which tools reach the hooks, and which shell options a hook does not hold (#407).
+- A call's own argument named `armoriq_plan` or `armoriq_policy` is kept in its audit row as `arg:armoriq_plan` or `arg:armoriq_policy`, so it is never taken for ArmorCodex's record.
+
+### Fixed
+- A failed call with a long error leaves its audit row, with the error cut. Text that is not plain ASCII keeps its preview when a row is cut (#423).
+- A cut input keeps the policy record and the plan record, and a long argument name no longer loses the row (#406).
+- A session whose token expired more than an hour ago keeps its plan and its turn count (#408).
 
 ## [0.4.0] - 2026-12-29
 

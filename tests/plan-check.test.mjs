@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { handlePostToolUse, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { handlePostToolUse, handlePreToolUse, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
 import { planOf } from "./helpers/plan.mjs";
 
@@ -152,4 +152,17 @@ test("enforce mode denies a planned call once the session's token expired", asyn
     assert.equal(decisionOf(decision), "deny");
     assert.match(decision.hookSpecificOutput.permissionDecisionReason, /intent token expired\. Call register_intent_plan/);
   }
+});
+
+// regression: #408
+test("a session whose token expired hours ago keeps its plan and its turn count, and still has to register", async () => {
+  const config = { ...(await setup({ planCheck: null })), intentRequired: false };
+  const state = JSON.parse(await readFile(config.runtimeFile, "utf8"));
+  const now = Math.floor(Date.now() / 1000);
+  Object.assign(state.sessions[SESSION], { expiresAt: now - 7200, updatedAt: now - 7200, turn: 4, keeper: { generation: 1 } });
+  await writeFile(config.runtimeFile, JSON.stringify(state));
+  await handleUserPromptSubmit({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt: "go on" }, config);
+  const session = JSON.parse(await readFile(config.runtimeFile, "utf8")).sessions[SESSION];
+  assert.deepEqual([session.turn, session.intentTokenRaw, session.keeper], [5, "", undefined]);
+  assert.equal(decisionOf(await preToolUse(config, "apply_patch", { command: "x" })), "deny");
 });
