@@ -208,11 +208,9 @@ function destinations(args) {
   const { files, targetDir } = operands(args);
   const dest = targetDir ?? files.at(-1);
   if (!dest) return [];
+  // Too long to open as written, but an expansion can come out short. Nobody types one, so it counts as a hit.
+  if (dest.length > PATH_MAX) return [SPECIAL.test(dest) ? null : dest];
   const sources = targetDir ? files : files.slice(0, -1);
-  if (dest.length > PATH_MAX) {
-    // Too long as written. An expansion can still come out short, so its directory is unknown.
-    return SPECIAL.test(dest) ? [dest, ...sources.map((s) => `$/${path.basename(s)}`)] : [dest];
-  }
   return [dest, ...sources.map((s) => path.join(dest, path.basename(s)))];
 }
 
@@ -448,11 +446,13 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     });
   };
   const hits = ({ word, whole }, base) => {
+    if (word === null) return true;
     const expanded = expandHome(word);
     if (SPECIAL.test(expanded))
       return patternHits(expanded, base, resolvedProtected, whole) || mentions(word);
     const target = absoluteOf(expanded, base);
-    if (!target) return mentions(word);
+    if ((!target || target.length > PATH_MAX) && mentions(word)) return true;
+    if (!target) return false;
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
   return writesOneOf(command, cwd, { namesLiterally, fragments, mentions, names, hits }, depth);
