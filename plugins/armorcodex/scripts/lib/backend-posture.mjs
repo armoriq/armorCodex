@@ -1,5 +1,5 @@
 import { normalizeToolName } from "./common.mjs";
-import { loginTagOf, plugin } from "./edge.mjs";
+import { plugin, postureTagOf } from "./edge.mjs";
 export { noteOutcome, postureRecordedAt } from "./edge.mjs";
 import { loginCommand } from "./reach.mjs";
 import { leaveOrgMonitor } from "./org-mode.mjs";
@@ -28,7 +28,7 @@ export function toolCapability(toolName) {
 }
 
 export function postureOf(config) {
-  const tag = loginTagOf(config);
+  const tag = postureTagOf(config);
   return tag ? plugin().readPosture(config.dataDir, tag) : null;
 }
 
