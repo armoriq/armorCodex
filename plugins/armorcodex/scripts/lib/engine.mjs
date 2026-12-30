@@ -1,9 +1,6 @@
-import { isPlainObject, normalizeToolName, nowEpochSeconds, redactSecrets, sanitizeParams } from "./common.mjs";
+import { callPair, isPlainObject, normalizeToolName, nowEpochSeconds, redactSecrets, sanitizeParams } from "./common.mjs";
 import { addPromptContext, blockPrompt, denyPermissionRequest, denyPreTool, withSystemMessage } from "./hook-output.mjs";
-import {
-  checkToolAgainstPlan,
-  findPlanStepIndices
-} from "./intent.mjs";
+import { PLAN_REQUEST, PLAN_RULES, currentPlan, planHasTool } from "./intent.mjs";
 import {
   applyPolicyCommand,
   evaluatePolicy,
@@ -13,7 +10,7 @@ import {
 } from "./policy.mjs";
 import { handleArmorPolicyCommand, isArmorPolicyCommand } from "./armor-policy-commands.mjs";
 import { fitAuditRow } from "./audit-row.mjs";
-import { appendAudit, edgeErrorReported, queuedAuditRows } from "./edge.mjs";
+import { appendAudit, edgeErrorReported, plugin, queuedAuditRows } from "./edge.mjs";
 import {
   formatArmorStatus,
   isStatusCommand,
@@ -41,7 +38,7 @@ import {
   takeWouldBe
 } from "./org-mode.mjs";
 import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
-import { keeperBlockReason, keeperProblem } from "./session-store.mjs";
+import { dropOldPlan, keeperBlockReason, keeperProblem } from "./session-store.mjs";
 import { queueRevoke } from "./keeper-session.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
 import {
@@ -242,10 +239,10 @@ async function decidePolicy(input, config, toolName, toolInput, { logShadows = t
   return { policyState, decision: combinePolicyDecisions(v2, local) };
 }
 
-function planCheckDenial(planCheck, toolName) {
-  const name = normalizeToolName(toolName);
-  const denied = (planCheck?.deniedTools ?? []).find((tool) => normalizeToolName(tool) === name);
-  if (!denied) return null;
+function planCheckDenial(planCheck, toolName, mcpName) {
+  // conmap-auto lists the step's `tool` alone, without its MCP server.
+  const denied = callPair(toolName, mcpName).tool;
+  if (!planCheck?.deniedTools?.includes(denied)) return null;
   const reason = (planCheck.deniedReasons ?? []).find((line) => line.startsWith(`${denied}: `));
   return `ArmorIQ plan check denied ${toolName}${reason ? ` (${reason.slice(denied.length + 2)})` : ""}`;
 }
@@ -267,7 +264,7 @@ async function recordUnenforced(input, config, record, verdict, reason) {
 }
 
 async function enforcePlanCheck(input, config, planCheck, record) {
-  const reason = planCheckDenial(planCheck, input.tool_name);
+  const reason = planCheckDenial(planCheck, input.tool_name, config.mcpName);
   if (!reason) return null;
   if (shouldDeny(config)) return denyAndAudit(input, config, reason);
   process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
@@ -288,10 +285,13 @@ function debugLog(config, message) {
   }
 }
 
-function matchedStepIndex(plan, toolName, toolInput) {
-  if (!plan || typeof plan !== "object") return undefined;
-  const { matches, paramMatches } = findPlanStepIndices(plan, toolName, toolInput);
-  return paramMatches[0] ?? matches[0];
+function plannedCall(input, config, session) {
+  const plan = currentPlan(session);
+  if (!plan) return null;
+  return plugin().checkPlannedCall(plan, {
+    ...callPair(input.tool_name, config.mcpName),
+    arguments: isPlainObject(input.tool_input) ? input.tool_input : {}
+  });
 }
 
 const oldServerPlanFile = (config, sessionId) =>
@@ -302,18 +302,34 @@ const OLD_SERVER_PLAN = (config, sessionId) => {
   return file !== null && existsSync(file);
 };
 
-function planProblem(config, sessionId, session, toolName, toolInput) {
-  if (!session.plan) {
+const RESTART_CODEX = "Restart Codex, then retry the tool";
+
+function planProblem(config, sessionId, session, toolName, droppedPlan) {
+  if (Number.isFinite(session.expiresAt) && nowEpochSeconds() > session.expiresAt) return { why: "ArmorCodex intent token expired" };
+  const plan = currentPlan(session);
+  if (!plan) {
     if (!config.intentRequired) return null;
-    return OLD_SERVER_PLAN(config, sessionId)
-      ? "ArmorCodex was updated during this session and its policy server is still the old version, so the plan it registered is not seen: restart Codex, then retry the tool"
-      : "ArmorCodex intent plan missing for this session: call register_intent_plan first, then retry the tool";
+    if (OLD_SERVER_PLAN(config, sessionId)) {
+      return {
+        why: "ArmorCodex was updated during this session and its policy server is still the old version, so the plan it registered is not seen",
+        fix: RESTART_CODEX
+      };
+    }
+    return {
+      why: droppedPlan
+        ? "ArmorCodex dropped this session's intent plan, which an older ArmorCodex wrote. If this comes back after you register a plan, ask the user to restart Codex"
+        : "ArmorCodex intent plan missing for this session"
+    };
   }
-  if (Number.isFinite(session.expiresAt) && nowEpochSeconds() > session.expiresAt) {
-    return "ArmorIQ intent token expired: call register_intent_plan with your current plan to refresh, then retry the tool";
-  }
-  const { allowed, reason } = checkToolAgainstPlan({ plan: session.plan, toolName, toolInput });
-  return allowed ? null : reason;
+  return planHasTool(plan, callPair(toolName, config.mcpName))
+    ? null
+    : { why: `ArmorCodex intent drift: tool not in plan (${toolName})` };
+}
+
+async function denyUnplanned(input, config, { why, fix = PLAN_REQUEST }) {
+  if (!shouldDeny(config)) return null;
+  if (config.orgMonitor) return monitorInstead(input, config, "block", why);
+  return blockAndAudit(input, config, `${why}. ${fix}`, why);
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +451,7 @@ export async function handleUserPromptSubmit(input, config) {
   // --- Store prompt in session ---
   const runtimeState = await loadRuntimeState(config.runtimeFile);
   upsertSession(runtimeState, sessionId, {
+    turn: (getSession(runtimeState, sessionId)?.turn ?? 0) + 1,
     lastPrompt: prompt,
     lastPromptAt: nowEpochSeconds()
   });
@@ -442,17 +459,11 @@ export async function handleUserPromptSubmit(input, config) {
 
   // --- Inject directive: tell Codex to register its intent plan ---
   // Codex will call the `register_intent_plan` MCP tool as its first action.
-  // The MCP tool's inputSchema already describes the JSON shape, so we don't
-  // duplicate it here — keeps the visible prompt context short.
   const parts = [];
   if (config.planningEnabled) {
     parts.push(
       "ArmorCodex active. Before using any tool, call `register_intent_plan` once, " +
-        "listing every tool you expect to use as a step (register them all up front). " +
-        "For each step set `action` to the canonical tool name: use `Bash` for shell / " +
-        "command execution (not `exec_command`), `apply_patch` for file edits, and the " +
-        "exact MCP tool name for MCP calls. Set `metadata.inputs` to `{}` to match by " +
-        "tool name only."
+        `with every tool call you expect to make as a step. ${PLAN_RULES}`
     );
   }
   if (config.contextHintsEnabled && config.policyUpdateEnabled) {
@@ -531,7 +542,9 @@ export async function handlePreToolUse(input, config) {
     return null;
   }
 
-  const runtimeState = await loadRuntimeState(config.runtimeFile);
+  let runtimeState = await loadRuntimeState(config.runtimeFile);
+  const droppedPlan = await dropOldPlan(config, sessionId, getSession(runtimeState, sessionId));
+  if (droppedPlan) runtimeState = await loadRuntimeState(config.runtimeFile);
 
   // --- Policy: org v2 bundle and local armor.policy.v1, strictest wins ---
   const { policyState, decision } = await decidePolicy(input, config, toolName, toolInput);
@@ -595,9 +608,9 @@ export async function handlePreToolUse(input, config) {
 
   const planCheckDeny = await enforcePlanCheck(input, config, session.planCheck, policyRecord);
   if (planCheckDeny) return planCheckDeny;
-  const unplanned = planProblem(config, sessionId, session, toolName, toolInput);
+  const unplanned = planProblem(config, sessionId, session, toolName, droppedPlan);
   if (unplanned) {
-    const deny = await denyOrAllow(input, config, unplanned);
+    const deny = await denyUnplanned(input, config, unplanned);
     if (deny) return deny;
   }
 
@@ -682,19 +695,25 @@ async function buildAuditRow(input, config, outcome, unknownStep, hold, record) 
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const session = getSession(await loadRuntimeState(config.runtimeFile), sessionId) || {};
   const inputs = sanitizeParams(input.tool_input, config.sanitize);
+  const planned = plannedCall(input, config, session);
   const wouldBe = await takeWouldBe(config, input);
   return fitAuditRow({
     ...auditLink(config, sessionId, session.intentTokenRaw || ""),
-    step_index: matchedStepIndex(session.plan, toolName, inputs) ?? unknownStep,
+    step_index: planned?.step ?? unknownStep,
     action: toolName,
     tool: toolName,
     capability: toolCapability(toolName),
-    input: withPolicyRecord(
-      redactSecrets(inputs),
-      record ?? (await takePolicyRecord(config, input.tool_use_id)),
-      hold,
-      config.localOverrides
-    ),
+    input: {
+      ...withPolicyRecord(
+        redactSecrets(inputs),
+        record ?? (await takePolicyRecord(config, input.tool_use_id)),
+        hold,
+        config.localOverrides
+      ),
+      ...(planned?.argument !== undefined && {
+        armoriq_plan: { reason: planned.reason, step: planned.step, argument: planned.argument.slice(0, 256) }
+      })
+    },
     executed_at: new Date().toISOString(),
     duration_ms: await takeToolDuration(config, input.tool_use_id),
     ...outcome,

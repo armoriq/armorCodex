@@ -3,10 +3,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { loadSettings, withLogin } from "./lib/config.mjs";
 import { ensurePrivateDir } from "./lib/fs-store.mjs";
-import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, normalizeIntentPlan } from "./lib/intent-schema.mjs";
+import { PLAN_EXAMPLE, PLAN_RULES } from "./lib/intent.mjs";
+import { INTENT_PLAN_ZOD, PLAN_STEP_SCHEMA, planFromRegistration } from "./lib/intent-schema.mjs";
 import {
   applyPolicyCommand,
-  computePolicyHash,
   loadPolicyState,
   mergeRules,
   normalizeRule,
@@ -91,7 +91,7 @@ function deriveGoal(steps) {
   const parts = steps
     .map((step) => {
       if (!step || typeof step !== "object") return "";
-      return ["description", "rationale", "reason", "why", "action", "tool"]
+      return ["description", "action", "tool"]
         .map((key) => (typeof step[key] === "string" ? step[key].trim() : ""))
         .find(Boolean) ?? "";
     })
@@ -260,9 +260,9 @@ async function run() {
     {
       title: "Register Intent Plan",
       description:
-        "Declare the tools you intend to use for this task. " +
+        "Declare the tool calls you intend to make for this task. " +
         "Required by ArmorCodex before any other tool call. " +
-        "Without a registered plan, all tool calls will be blocked.",
+        `Without a registered plan, all tool calls will be blocked. ${PLAN_RULES}`,
       inputSchema: {
         goal: z.string().min(1).optional()
           .describe("One-line summary of what the plan accomplishes"),
@@ -295,12 +295,17 @@ async function run() {
       }
 
       const config = currentConfig();
-      const plan = normalizeIntentPlan(parsed.data);
+      const built = planFromRegistration(parsed.data, config.mcpName);
+      if (!built.ok) {
+        return toTextResult(
+          `Plan rejected, nothing was stored.\n${built.problems.join("\n")}\nFix these and call register_intent_plan again. Format: ${PLAN_EXAMPLE}`
+        );
+      }
+      const { plan } = built;
       const summary = { steps: plan.steps.length, goal: parsed.data.goal };
       const rejected = postureOf(config)?.kind === KEY_REJECTED;
       const login = rejected ? null : keeperLogin(config);
-      const policyHash = login ? computePolicyHash((await loadPolicyState(config.policyFile)).document) : "";
-      await recordPlan(config, sessionId, plan, { login, policyHash });
+      await recordPlan(config, sessionId, plan, login);
       if (login) {
         tickKeeper();
         return toTextResult(

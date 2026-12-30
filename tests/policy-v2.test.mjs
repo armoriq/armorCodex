@@ -7,10 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { handlePermissionRequest, handlePostToolUse, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { decideV2, revalidateBundle } from "../plugins/armorcodex/scripts/lib/v2-decision.mjs";
-import { combinePolicyDecisions, settleHold } from "../plugins/armorcodex/scripts/lib/policy-gate.mjs";
-import { normalizeIntentPlan } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
+import { combinePolicyDecisions, resolveHold, settleHold } from "../plugins/armorcodex/scripts/lib/policy-gate.mjs";
 import { keepSessions, keeperLogin, recordPlan } from "../plugins/armorcodex/scripts/lib/session-store.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
   "@armoriq/sdk/plugin/testing"
@@ -246,11 +246,9 @@ test("the local policy still blocks when v2 allows: strictest wins", async (t) =
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /ArmorCodex policy deny: p1/);
 });
 
-const PLAN = normalizeIntentPlan({
-  goal: "run a held command and a reviewed lookup",
-  steps: [{ action: "Bash" }, { action: REVIEWED_TOOL }]
-});
-const NEXT_PLAN = normalizeIntentPlan({ goal: "run the held command again", steps: [{ action: "Bash" }] });
+const DATE = { action: "Bash", arguments: { command: "date -u" } };
+const PLAN = planOf("run a held command and a reviewed lookup", [DATE, { action: REVIEWED_TOOL, arguments: {} }]);
+const NEXT_PLAN = planOf("run the held command again", [DATE]);
 
 async function holdEdges(t, bundle = withPolicies([FLOOR_HOLD])) {
   const server = await edges(t, bundle);
@@ -269,7 +267,7 @@ const holdConfig = (server, overrides = {}) =>
   config(server, { useSdkIntent: true, userEmail: "dev@acme.test", userId: "u-1", agentId: "codex", mcpName: "codex", validitySeconds: 3600, ...overrides });
 
 async function withToken(cfg, sessionId, { plan = PLAN, mint = true } = {}) {
-  await recordPlan(cfg, sessionId, plan, { login: keeperLogin(cfg), policyHash: "h" });
+  await recordPlan(cfg, sessionId, plan, keeperLogin(cfg));
   if (mint) await keepSessions(cfg);
 }
 
@@ -362,6 +360,17 @@ test("a held call with no token yet is stopped without a check: no plan blocks, 
     assert.deepEqual(checks(server), [], name);
     assert.equal(server.requests.filter((r) => r.route === "mint").length, 0, name);
   }
+});
+
+// regression: #403
+test("a held call whose plan ArmorIQ refused is blocked with the server's message", async (t) => {
+  const server = await holdEdges(t);
+  const cfg = await holdConfig(server);
+  server.answer("mint", () => ({ status: 400, body: { error: "plan_format", path: "/goal", message: "goal is too long" } }));
+  await withToken(cfg, "s-refused");
+  const held = await resolveHold(cfg, heldBash("s-refused"), { reason: "hold:Bash#0", record: {} });
+  assert.equal(held.action, "block");
+  assert.match(held.reason, /refused this session's plan \(\/goal: goal is too long\): call register_intent_plan/);
 });
 
 test("a held call files one approval request, and its retry runs once the workspace approved it", async (t) => {

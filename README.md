@@ -31,6 +31,30 @@ Approval request -> PermissionRequest -> policy approval gate
 Bash result -> PostToolUse -> audit log to ArmorIQ IAP
 ```
 
+## Intent plans
+
+Codex registers a plan of the whole task before its first tool call. Each step names a tool and every argument the call will pass:
+
+```json
+{
+  "goal": "Fix the failing test and report it",
+  "steps": [
+    { "action": "Bash", "arguments": { "command": "npm test" } },
+    { "action": "apply_patch", "arguments": { "command": { "free": null } } },
+    { "action": "mcp__github__add_comment", "arguments": { "issue": 12, "body": { "deferred": "step 1" } } }
+  ]
+}
+```
+
+- A plain value is the exact value the call must pass, and a file path is always one. `{"free": null}` is text Codex writes when it makes the call. `{"deferred": "step 1"}` is a value an earlier step returns.
+- A value that holds a secret, such as a bearer token in a command, is left open in the plan.
+- `{}` is for a tool that takes no arguments. A step with no `arguments`, or `{}` for a tool that cannot run without them, is rejected with what to state.
+- `Bash` and `apply_patch` take one argument, `command`. Codex sends ArmorCodex no other shell option, `workdir` included.
+
+ArmorCodex blocks a call to a tool the plan does not name. A call to a planned tool with other arguments runs, and its audit row says which argument differed under `armoriq_plan` (the step and the argument's name, never its value). When a policy holds a call for approval, ArmorIQ checks the arguments too and refuses a call the plan does not cover.
+
+If ArmorIQ refuses a plan, Codex gets ArmorIQ's message on its next call and has to register a corrected one. A plan written by an earlier ArmorCodex is dropped on the session's next call. If Codex was open during the update, restart it.
+
 ## Install
 
 Requirements: Codex 0.162 or newer and Node.js 20 or newer. Older Codex sends no session id with MCP calls, so ArmorCodex rejects every plan registration. The installer checks both versions and stops if either is too old.

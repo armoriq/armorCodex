@@ -4,6 +4,16 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Changed
+- `register_intent_plan` takes each step's arguments in `arguments` and writes a version 2 plan, the only format ArmorIQ's servers now accept (#403). Every argument is an exact value, `{"free": null}` or `{"deferred": "step 1"}`. A step that states no arguments is rejected with what to state. `metadata.inputs` is gone.
+- An MCP step is planned under its server and tool, the same pair a held call is checked with, so a held MCP call no longer fails as unplanned.
+- The token is minted and re-anchored with the prompt and turn the plan was registered in.
+- A planned tool called with other arguments runs, and its audit row names the step and the argument under `armoriq_plan`. ArmorCodex used to block it when the step stated arguments.
+- When ArmorIQ refuses a plan, the next call is blocked with ArmorIQ's message.
+- A plan and token from an earlier version are dropped on the session's next call, and Codex registers again. A Codex that was open during the update has to be restarted.
+- ArmorCodex no longer sends a policy with each mint. ArmorIQ applies its own.
+- `dev` runs on `@armoriq/sdk-dev` 1.3.0, installed under the name `@armoriq/sdk`. Its CLI is `armoriq-dev`.
+
 ## [0.4.0] - 2026-12-29
 
 ### Changed

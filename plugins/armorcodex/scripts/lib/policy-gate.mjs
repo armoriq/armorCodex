@@ -2,11 +2,11 @@ import { createHash } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { noteOutcome } from "./backend-posture.mjs";
-import { isPlainObject, normalizeToolName } from "./common.mjs";
+import { callPair, isPlainObject, normalizeToolName } from "./common.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 import { readJson, writeJson, writePrivateFile } from "./fs-store.mjs";
 import { runtimeSessionStore } from "./session-store.mjs";
-import { VERDICT_RANK, mcpCall } from "./v2-decision.mjs";
+import { VERDICT_RANK } from "./v2-decision.mjs";
 
 const HOLD_MEMORY_MS = 60 * 60 * 1000;
 
@@ -74,20 +74,19 @@ async function readHolds(config, sessionId) {
 }
 
 const NEEDS_NEW_PLAN = {
-  too_large: "ArmorIQ cannot sign this session's plan because it is too large",
-  revoked: "this session's ArmorIQ token was revoked",
-  no_plan: "this session has no signed intent plan to attach an approval request to"
+  too_large: () => "ArmorIQ cannot sign this session's plan because it is too large",
+  plan_refused: ({ path, message }) => `ArmorIQ refused this session's plan (${path}: ${message})`,
+  revoked: () => "this session's ArmorIQ token was revoked",
+  no_plan: () => "this session has no signed intent plan to attach an approval request to"
 };
 
 async function checkHeld(config, sessionId, toolName, args) {
   const edge = edgeFor(config, { inProcessHook: true });
   if (edge.kind !== "ready") throw new Error("this device is not signed in to ArmorIQ");
-  const { tool, mcpServer } = mcpCall(toolName);
   const store = runtimeSessionStore(config, config.useSdkIntent ? edge.loginTag : null);
   try {
     return await plugin().checkHeldCall(edge, store, sessionId, {
-      mcp: mcpServer ?? config.mcpName,
-      tool,
+      ...callPair(toolName, config.mcpName),
       arguments: args,
       userEmail: config.userEmail || undefined,
       agentId: config.agentId
@@ -129,7 +128,7 @@ export async function resolveHold(config, input, decision) {
   if (answer.kind === "no_token" && NEEDS_NEW_PLAN[answer.reason]) {
     return {
       action: "block",
-      reason: `${head}. ${NEEDS_NEW_PLAN[answer.reason]}: call register_intent_plan, then retry`
+      reason: `${head}. ${NEEDS_NEW_PLAN[answer.reason](answer)}: call register_intent_plan, then retry`
     };
   }
   if (answer.kind === "no_token") {

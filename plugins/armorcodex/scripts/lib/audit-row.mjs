@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isPlainObject } from "./common.mjs";
 
 const MAX_LINE_BYTES = 4000;
 const ROW_BUDGET_BYTES =
@@ -10,9 +11,10 @@ const fieldBytes = (row, field) => Buffer.byteLength(JSON.stringify(row[field] ?
 function truncateField(row, field) {
   const json = JSON.stringify(row[field]);
   const originalBytes = Buffer.byteLength(json, "utf8");
+  const plan = field === "input" && isPlainObject(row.input) ? row.input.armoriq_plan : undefined;
   let keep = json.length;
   for (;;) {
-    const next = { ...row, [field]: { truncated: true, originalBytes, preview: json.slice(0, keep) } };
+    const next = { ...row, [field]: { truncated: true, originalBytes, preview: json.slice(0, keep), ...(plan && { armoriq_plan: plan }) } };
     const excess = rowBytes(next) - ROW_BUDGET_BYTES;
     if (excess <= 0 || keep === 0) return next;
     keep = Math.max(0, keep - excess);
