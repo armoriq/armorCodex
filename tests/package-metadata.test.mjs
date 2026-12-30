@@ -18,9 +18,9 @@ test("release metadata pins one registry SDK and one ArmorCodex version", () => 
     Object.keys(pkg.dependencies).filter((name) => name.startsWith("@armoriq/sdk")),
     ["@armoriq/sdk"],
   );
-  assert.equal(pkg.dependencies["@armoriq/sdk"], `npm:${lockedSdk.name}@${lockedSdk.version}`);
+  assert.equal(pkg.dependencies["@armoriq/sdk"], `^${lockedSdk.version}`);
   assert.equal(lock.packages[""].dependencies["@armoriq/sdk"], pkg.dependencies["@armoriq/sdk"]);
-  assert.match(lockedSdk.resolved, /^https:\/\/registry\.npmjs\.org\/@armoriq\/sdk-dev\//);
+  assert.match(lockedSdk.resolved, /^https:\/\/registry\.npmjs\.org\/@armoriq\/sdk\//);
   assert.match(lockedSdk.integrity, /^sha512-/);
   assert.equal(lockedSdk.link, undefined);
   assert.equal(
