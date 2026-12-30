@@ -1,47 +1,55 @@
 # Codex Harness Limitations
 
-ArmorCodex depends on the current OpenAI Codex hooks and plugin harness. The harness is useful for Bash policy enforcement, but it is not yet a complete security interception layer for every Codex capability.
+ArmorCodex sees what Codex sends to its hooks and nothing else. This page lists what Codex 0.180.0 sends, read from its source (tag `rust-v0.180.0`), and what it leaves out.
 
-## Verified Coverage (Codex CLI 0.125.0, Codex Desktop)
+## What Reaches The Hooks
 
-End-to-end testing confirmed ArmorCodex hooks fire and gate the following tools:
+Codex sends `PreToolUse` and `PostToolUse` for every function tool unless the tool opts out. ArmorCodex registers for all of them.
 
-- **`Bash`** (`shell` + `unified_exec`) — `PreToolUse`, `PermissionRequest`, `PostToolUse` all observed.
-- **`apply_patch`** (file edit/write/patch flows) — `PreToolUse` and `PostToolUse` observed on real file edits.
-- **MCP tool calls** (e.g. `mcp__armorcodex_policy__register_intent_plan`) — full lifecycle observed (PreToolUse + PermissionRequest + PostToolUse).
+| Tool | Name in the hook | Input in the hook |
+|---|---|---|
+| Shell command (`exec_command`) | `Bash` | `{"command": ...}` and nothing else |
+| File edits (`apply_patch`) | `apply_patch` | `{"command": <the patch>}` |
+| MCP tool | `mcp__<server>__<tool>` | the call's arguments |
+| Other function tools: `view_image`, plan, goal, MCP resources, sub-agents | the tool's name, `spawn_agent` included | the call's arguments |
 
-Tools that do **not** currently emit hook events (handler does not implement `pre_tool_use_payload` upstream):
-`list_dir`, `view_image`, `web_search`, `tool_search`, `tool_suggest`, `mcp_resource`, `plan`, `goal`, `agent_jobs`, `multi_agents`, `multi_agents_v2`.
+Older versions sent hooks for the first three rows only. On Codex 0.125.0 the rest of the table runs without ArmorCodex seeing it.
 
-## Current OpenAI Codex Harness Limits
+## What Does Not Reach The Hooks
 
-- Hooks are experimental and under active development, so event shape and behavior may change across Codex releases.
-- Hooks require `[features] codex_hooks = true` in `~/.codex/config.toml`; if the feature flag is absent, ArmorCodex hooks will not run.
-- Hooks are currently disabled on Windows.
-- `PreToolUse`, `PermissionRequest`, and `PostToolUse` currently emit hook events for the following tools: `Bash` (shell + `unified_exec`), `apply_patch` (file write/edit/patch flows), and **MCP tool calls**. ArmorCodex gates all three. Tools that do **not** currently emit hook events: `list_dir`, `view_image`, `web_search`, `tool_search`/`tool_suggest`, `mcp_resource`, and the orchestration tools (`plan`, `goal`, `agent_jobs`, `multi_agents`, `multi_agents_v2`). These are gaps in tool-handler `pre_tool_use_payload` coverage upstream — see Open Issues below.
-- Multiple matching command hooks for the same event are launched concurrently. One hook cannot prevent another matching hook from starting, so hook ordering cannot be used as a strict enforcement primitive.
-- `UserPromptSubmit` and `Stop` do not support matcher filtering. Any configured matcher for those events is ignored by the current runtime.
-- Some output controls are parsed but not fully implemented for all events. For example, `suppressOutput` is parsed but not currently supported.
+- `web_search` runs at the model provider, so there is no local call to hook.
+- `tool_search` looks up tool names. Codex sends no hook for it.
+- `write_stdin` sends input to a shell command that is already running. Codex checks the command when it starts and sends no hook for later input.
+- `wait` in code mode. The tools called from code mode send their own hooks.
 
-## Impact On ArmorCodex
+## What A Shell Hook Leaves Out
 
-- ArmorCodex enforces and audits three categories of agent activity today: Bash commands (`shell` + `unified_exec`), file-write operations via `apply_patch`, and MCP tool calls. It is not a complete boundary for every Codex action — the tools listed above as not emitting hook events bypass enforcement.
-- Local policy and intent checks block unsupported tool calls in those three categories. Tools without `pre_tool_use_payload` upstream coverage cannot be directly blocked until OpenAI adds the missing handler implementations (or accepts a PR adding them).
-- Audit coverage matches enforcement coverage: Bash, `apply_patch`, and MCP. `list_dir`, `view_image`, `web_search`, and the orchestration tools may need supplemental logging through MCP-gateway proxies, fswatch, repository review, or future Codex hook support.
-- Security claims should remain scoped to the current harness behavior: plan registration through MCP, intent-plan matching for Bash + `apply_patch` + MCP tool calls, permission gating on the same set, and post-run audit on the same set.
+Codex sends only the command text in `tool_input`. These options of `exec_command` are not in it:
 
-## Open Issues To Track
+- `workdir`, `environment_id`
+- `shell`, `login`, `tty`
+- `timeout_ms`, `yield_time_ms`, `max_output_tokens`
+- `sandbox_permissions`, `additional_permissions`, `prefix_rule`, `justification`
 
-- Add `pre_tool_use_payload` impls for the remaining tool handlers in `codex-rs/core/src/tools/handlers/`: `list_dir`, `view_image`, `tool_search`, `tool_suggest`, `mcp_resource`, `plan`, `goal`, `agent_jobs`, `multi_agents`, `multi_agents_v2`. The pattern is established in `apply_patch.rs` and `mcp.rs`. (`Bash`, `apply_patch`, and MCP tool calls already emit hook events as of Codex CLI 0.125.0.)
-- Add a hook-event-emitting handler for `web_search` (currently has no handler implementation in `codex-rs/core/src/web_search.rs`).
-- Add app-connector tool calls to the same coverage.
-- Add deterministic hook ordering or an explicit enforcement chain so one policy hook can stop later hooks or tool execution before side effects occur.
-- Add first-class Windows hook support.
-- Add stable, documented schemas and compatibility guarantees for hook inputs and outputs.
-- Add matcher support for prompt and stop lifecycle events, or document a supported alternative for scoped prompt interception.
-- Add fully implemented output suppression and consistent blocking semantics across lifecycle events.
+For a local command Codex puts the resolved `workdir` in the hook's `cwd`. For a remote one `cwd` stays the host's.
+
+What follows for ArmorCodex:
+
+- A planned command matches in any directory. If the directory matters, put it in the command: `git -C /srv/app status`.
+- A policy rule on `Bash` can test the command and cannot test the directory, the environment or the options above.
+- The audit row of a shell call holds the command without the directory or those options.
+
+## Other Limits
+
+- Hooks run while the `hooks` feature is on. It is on by default. `[features] hooks = false` in `~/.codex/config.toml` turns ArmorCodex off. Versions before 0.142 call it `codex_hooks`.
+- Codex starts all hooks for one event at the same time, so another hook can run on a call that ArmorCodex blocks.
+- Codex ignores a matcher on `UserPromptSubmit` and `Stop`.
+- Codex rejects `suppressOutput` from `PreToolUse`, `PermissionRequest` and `PostToolUse` hooks.
+- Codex can run hooks on Windows. ArmorCodex is not tested there.
+
+ArmorCodex decides and records the calls in the first table. It is not a boundary for the ones in the second list.
 
 Sources:
 
+- Codex source: https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs (`core/src/tools/registry.rs`, `core/src/tools/handlers/`)
 - OpenAI Codex hooks docs: https://developers.openai.com/codex/hooks
-- OpenAI Codex plugin build docs: https://developers.openai.com/codex/plugins/build

@@ -6,7 +6,7 @@ function readJson(relativePath) {
   return JSON.parse(readFileSync(new URL(relativePath, import.meta.url), "utf8"));
 }
 
-test("release metadata uses the registry SDK 1.1 and one ArmorCodex version", () => {
+test("release metadata pins one registry SDK and one ArmorCodex version", () => {
   const pkg = readJson("../plugins/armorcodex/package.json");
   const lock = readJson("../plugins/armorcodex/package-lock.json");
   const plugin = readJson("../plugins/armorcodex/.codex-plugin/plugin.json");
@@ -14,15 +14,12 @@ test("release metadata uses the registry SDK 1.1 and one ArmorCodex version", ()
   const agentsMarketplace = readJson("../.agents/plugins/marketplace.json");
   const lockedSdk = lock.packages["node_modules/@armoriq/sdk"];
 
-  assert.equal(pkg.dependencies["@armoriq/sdk-dev"], undefined);
-  assert.equal(lock.packages["node_modules/@armoriq/sdk-dev"], undefined);
   assert.deepEqual(
     Object.keys(pkg.dependencies).filter((name) => name.startsWith("@armoriq/sdk")),
     ["@armoriq/sdk"],
   );
-  assert.equal(pkg.dependencies["@armoriq/sdk"], "^1.1.1");
-  assert.equal(lock.packages[""].dependencies["@armoriq/sdk"], "^1.1.1");
-  assert.match(lockedSdk.version, /^1\.(1\.([1-9]\d*)|([2-9]|\d{2,})\.\d+)$/);
+  assert.equal(pkg.dependencies["@armoriq/sdk"], `^${lockedSdk.version}`);
+  assert.equal(lock.packages[""].dependencies["@armoriq/sdk"], pkg.dependencies["@armoriq/sdk"]);
   assert.match(lockedSdk.resolved, /^https:\/\/registry\.npmjs\.org\/@armoriq\/sdk\//);
   assert.match(lockedSdk.integrity, /^sha512-/);
   assert.equal(lockedSdk.link, undefined);

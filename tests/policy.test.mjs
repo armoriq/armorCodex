@@ -6,8 +6,8 @@ import path from "node:path";
 
 process.env.ARMORCODEX_NO_AUTO_UPDATE = "1";
 import { handlePreToolUse, handleSessionStart, handleUserPromptSubmit } from "../plugins/armorcodex/scripts/lib/engine.mjs";
-import { checkToolAgainstPlan } from "../plugins/armorcodex/scripts/lib/intent.mjs";
 import { evaluatePolicy } from "../plugins/armorcodex/scripts/lib/policy.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 function buildConfig(tmpDir, overrides = {}) {
   return {
@@ -55,16 +55,6 @@ test("evaluatePolicy denies matching deny rule", () => {
   });
   assert.equal(decision.allowed, false);
   assert.match(decision.reason, /policy deny/i);
-});
-
-test("checkToolAgainstPlan rejects tool drift", () => {
-  const decision = checkToolAgainstPlan({
-    plan: { steps: [{ action: "read_file" }] },
-    toolName: "web_fetch",
-    toolInput: {}
-  });
-  assert.equal(decision.allowed, false);
-  assert.match(decision.reason, /not in plan/i);
 });
 
 test("handleUserPromptSubmit applies policy command and blocks prompt", async () => {
@@ -145,8 +135,7 @@ test("handlePreToolUse allows tool when local plan matches (no backend)", async 
     JSON.stringify({
       sessions: {
         "local-1": {
-          plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
-          allowedActions: ["read"],
+          plan: planOf("list files", [{ action: "Bash", arguments: { command: "ls" } }]),
           updatedAt: Math.floor(Date.now() / 1000)
         }
       }
@@ -157,8 +146,8 @@ test("handlePreToolUse allows tool when local plan matches (no backend)", async 
     {
       hook_event_name: "PreToolUse",
       session_id: "local-1",
-      tool_name: "Read",
-      tool_input: { file_path: "x.txt" }
+      tool_name: "Bash",
+      tool_input: { command: "ls" }
     },
     config
   );
@@ -174,8 +163,7 @@ test("handlePreToolUse denies drift when local plan exists (no backend)", async 
     JSON.stringify({
       sessions: {
         "local-2": {
-          plan: { steps: [{ action: "Read" }], metadata: { goal: "read x" } },
-          allowedActions: ["read"],
+          plan: planOf("list files", [{ action: "Bash", arguments: { command: "ls" } }]),
           updatedAt: Math.floor(Date.now() / 1000)
         }
       }
@@ -186,13 +174,15 @@ test("handlePreToolUse denies drift when local plan exists (no backend)", async 
     {
       hook_event_name: "PreToolUse",
       session_id: "local-2",
-      tool_name: "Bash",
-      tool_input: { command: "ls" }
+      tool_name: "apply_patch",
+      tool_input: { command: "*** Begin Patch\n*** End Patch" }
     },
     config
   );
   assert.equal(output?.hookSpecificOutput?.permissionDecision, "deny");
-  assert.match(output?.hookSpecificOutput?.permissionDecisionReason || "", /intent drift|not in plan/i);
+  const reason = output.hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /tool not in plan \(apply_patch\)\. Call register_intent_plan with a plan of the whole task/);
+  assert.equal(reason.includes("*** Begin Patch"), false);
 });
 
 test("handleUserPromptSubmit adds context hints for normal prompts", async () => {

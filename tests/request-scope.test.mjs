@@ -76,7 +76,7 @@ test("a whole session reaches only the stand-in, and only through the SDK transp
     plan_id: "plan-scope",
     plan_hash: "hash-scope",
     expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-    policy_validation: { validated: true, allowed_tools: request.body.plan.steps.map((step) => step.action) }
+    policy_validation: { validated: true, allowed_tools: request.body.plan.steps.map((step) => step.tool) }
   }));
   const revoked = arrival(standIn, "revoke");
   const audited = arrival(standIn, "audit");
@@ -96,7 +96,7 @@ test("a whole session reaches only the stand-in, and only through the SDK transp
   t.after(() => server.kill("SIGKILL"));
   await client.callTool({
     name: "register_intent_plan",
-    arguments: { goal: "list files and add a note", steps: [{ action: "Bash" }, { action: "apply_patch" }] },
+    arguments: { goal: "list files and add a note", steps: [{ action: "Bash", arguments: { command: "ls" } }, { action: "apply_patch", arguments: { command: { free: null } } }] },
     _meta: { sessionId: SESSION }
   });
   await within(minted, "the keeper's mint");
@@ -105,7 +105,7 @@ test("a whole session reaches only the stand-in, and only through the SDK transp
   await hook(env, {
     hook_event_name: "PreToolUse",
     tool_name: "apply_patch",
-    tool_input: { input: "*** Begin Patch\n*** Add File: note.txt\n+hi\n*** End Patch\n" }
+    tool_input: { command: "*** Begin Patch\n*** Add File: note.txt\n+hi\n*** End Patch\n" }
   });
   await hook(env, { hook_event_name: "PostToolUse", ...bash, tool_response: { stdout: "a" } });
   await hook(env, { hook_event_name: "Stop", stop_hook_active: false });

@@ -6,10 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { handlePermissionRequest, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 const PLAN_ID = randomUUID();
 const SESSION = "sess-blocked";
-const PLAN = { steps: [{ action: "Bash" }, { action: "Read" }], metadata: { goal: "inspect" } };
+const PLAN = planOf("inspect", [{ action: "Bash", arguments: { command: "touch /etc/outside" } }]);
 
 async function setup({ mode = "enforce", withPlan = true, rules = [] } = {}) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "armorcodex-blocked-"));
@@ -71,7 +72,7 @@ test("a deny with no plan registered leaves a blocked row without a plan id", as
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
   assert.equal(rows[0].plan_id, undefined);
-  assert.match(rows[0].error_message, /register_intent_plan/);
+  assert.match(rows[0].error_message, /intent plan missing/);
 });
 
 test("monitor mode denies nothing and writes no blocked row", async () => {
@@ -100,6 +101,7 @@ test("a PermissionRequest the policy denies leaves one blocked row, like a PreTo
   assert.equal(rows[0].step_index, 0);
   assert.equal(rows[0].error_message, decision.hookSpecificOutput.decision.message);
   assert.equal(rows[0].input.command, "touch /etc/outside");
+  assert.equal(rows[0].input.armoriq_plan, undefined);
   assert.equal(rows[0].input.armoriq_policy.source, "local");
   assert.equal(rows[0].input.armoriq_policy.rule_id, "no-bash");
 });

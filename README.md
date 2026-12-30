@@ -7,13 +7,11 @@ ArmorIQ intent-based security enforcement for OpenAI Codex. ArmorCodex asks Code
 ArmorCodex is built for the current Codex hook harness documented by OpenAI:
 
 - Hooks are discovered from `~/.codex/hooks.json` and `<repo>/.codex/hooks.json`.
-- Hooks require `[features] hooks = true` in `~/.codex/config.toml`.
-- `PreToolUse`, `PermissionRequest`, and `PostToolUse` currently emit `Bash` only.
-- Non-Bash tools such as MCP, file edits, web search, and write/apply-patch are not directly intercepted by Codex hooks today.
+- Hooks need the `hooks` feature, which is on by default.
+- Shell commands, `apply_patch`, MCP tools and the other function tools, `spawn_agent` included, reach the hooks.
+- `web_search`, `tool_search` and input typed into a running command do not. A shell hook holds the command without its directory or options.
 
-Treat ArmorCodex as a strong Bash guardrail and audit layer, not a complete boundary for every Codex capability.
-
-See [Codex harness limitations](CODEX_HARNESS_LIMITATIONS.md) for the harness gaps that need to be addressed before ArmorCodex can claim broader tool coverage.
+ArmorCodex decides and records the calls that reach its hooks. It is not a boundary for the ones that do not. [Codex harness limitations](CODEX_HARNESS_LIMITATIONS.md) has the full list.
 
 Sources: OpenAI Codex hooks docs and plugin build docs:
 https://developers.openai.com/codex/hooks
@@ -30,6 +28,30 @@ Bash command -> PreToolUse -> policy + intent verification -> allow/deny
 Approval request -> PermissionRequest -> policy approval gate
 Bash result -> PostToolUse -> audit log to ArmorIQ IAP
 ```
+
+## Intent plans
+
+Codex registers a plan of the whole task before its first tool call. Each step names a tool and every argument the call will pass:
+
+```json
+{
+  "goal": "Fix the failing test and report it",
+  "steps": [
+    { "action": "Bash", "arguments": { "command": "npm test" } },
+    { "action": "apply_patch", "arguments": { "command": { "free": null } } },
+    { "action": "mcp__github__add_comment", "arguments": { "issue": 12, "body": { "deferred": "step 1" } } }
+  ]
+}
+```
+
+- A plain value is the exact value the call must pass, and a file path is always one. `{"free": null}` is text Codex writes when it makes the call. `{"deferred": "step 1"}` is a value an earlier step returns.
+- A value that holds a secret, such as a bearer token in a command, is left open in the plan.
+- `{}` is for a tool that takes no arguments. A step with no `arguments`, or `{}` for a tool that cannot run without them, is rejected with what to state.
+- `Bash` and `apply_patch` take one argument, `command`. Codex sends ArmorCodex no other shell option, `workdir` included.
+
+ArmorCodex blocks a call to a tool the plan does not name. A call to a planned tool with other arguments runs, and its audit row says which argument differed under `armoriq_plan` (the step and the argument's name, never its value). When a policy holds a call for approval, ArmorIQ checks the arguments too and refuses a call the plan does not cover.
+
+If ArmorIQ refuses a plan, Codex gets ArmorIQ's message on its next call and has to register a corrected one. A plan written by an earlier ArmorCodex is dropped on the session's next call. If Codex was open during the update, restart it.
 
 ## Install
 

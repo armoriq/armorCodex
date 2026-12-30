@@ -5,12 +5,19 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { handlePostToolUse, handlePostToolUseFailure, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { fitAuditRow } from "../plugins/armorcodex/scripts/lib/audit-row.mjs";
 import { queuedRows } from "./helpers/audit-queue.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 const QUEUE_LINE_CAP = 4000;
 const PLAN_ID = randomUUID();
 const SESSION = "sess-audit";
-const PLAN = { steps: [{ action: "Bash" }, { action: "Read" }], metadata: { goal: "inspect" } };
+const LONG_COMMAND = `echo ${"x".repeat(3000)}`;
+const PLAN = planOf("inspect", [
+  { action: "Bash", arguments: { command: "ls" } },
+  { action: "Read", arguments: { file_path: "x" } },
+  { action: "Bash", arguments: { command: LONG_COMMAND } }
+]);
 
 function sdkIntentToken() {
   return {
@@ -71,6 +78,72 @@ test("audit rows reference the plan by id and carry no token, so a 16 KB token s
     assert.equal(row.agent_id, "codex");
     assert.equal(row.client_id, "codex");
     assert.ok(Buffer.byteLength(JSON.stringify(row)) <= QUEUE_LINE_CAP);
+  }
+});
+
+// regression: #403
+test("a call whose arguments the plan does not cover is recorded with the step and the argument's name", async () => {
+  const rows = [
+    [{ command: "ls" }, 0, undefined],
+    [{ command: LONG_COMMAND }, 2, undefined],
+    [{ command: "ls", description: "list" }, 0, undefined],
+    [{ command: "cat secret-plan" }, 0, { reason: "argument_mismatch", step: 0, argument: "command" }],
+    [{ command: `cat ${"y".repeat(3000)}` }, 0, { reason: "argument_mismatch", step: 0, argument: "command" }, "x".repeat(3000)],
+    [{ command: "ls", workdir: "/srv" }, 0, { reason: "argument_not_in_plan", step: 0, argument: "workdir" }],
+    [{}, 0, { reason: "argument_missing", step: 0, argument: "command" }]
+  ];
+  for (const [tool_input, step, armoriq_plan, tool_response = "ok"] of rows) {
+    const config = await setup();
+    await post(config, { tool_input, tool_response: { stdout: tool_response } });
+    const [row] = queuedRows(config.dataDir);
+    assert.equal(row.input.truncated, tool_response === "ok" ? undefined : true);
+    assert.deepEqual([row.status, row.step_index, row.input.armoriq_plan], ["success", step, armoriq_plan]);
+  }
+});
+
+// regression: #403
+test("a call that uses the plugin's own field name still leaves its row", async () => {
+  const config = await setup();
+  const x = "x".repeat(2000);
+  await post(config, { tool_name: "mcp__a__b", tool_input: { armoriq_plan: { a: x, b: x, c: x } } });
+  await post(config, { tool_name: "mcp__a__b", tool_input: { armoriq_plan: "mine", "arg:armoriq_policy": "mine" } });
+  const [long, own] = queuedRows(config.dataDir);
+  assert.equal(long.input.truncated, true);
+  assert.deepEqual(own.input, { "arg:armoriq_plan": "mine", "arg:arg:armoriq_policy": "mine" });
+});
+
+// regression: #406
+test("a cut input keeps the policy record and the plan record, and an oversized policy record does not lose the row", async () => {
+  const config = await setup();
+  const odd = "\u0001".repeat(200);
+  const tool_input = { command: "ls", [odd]: "x", big: "é".repeat(5000) };
+  for (const localOverrides of [["ARMORCODEX_MODE"], ["O".repeat(5000)]]) await post({ ...config, localOverrides }, { tool_input });
+  const [kept, oversized] = queuedRows(config.dataDir);
+  assert.deepEqual([kept.input.armoriq_policy, kept.input.armoriq_plan.argument], [{ local_overrides: ["ARMORCODEX_MODE"] }, odd.slice(0, 128)]);
+  assert.ok(kept.input.preview.length > 500);
+  assert.deepEqual([oversized.input.truncated, oversized.input.armoriq_policy], [true, undefined]);
+});
+
+// regression: #423
+test("a failed call with a long error leaves its row, with the error cut", async () => {
+  const config = await setup();
+  await handlePostToolUseFailure({ session_id: SESSION, tool_name: "Bash", tool_input: { command: "ls" }, error: "é".repeat(10_000) }, config);
+  const [row] = queuedRows(config.dataDir);
+  assert.match(row.error_message, /^é{1000,} \[cut, 20000 bytes\]$/);
+  assert.deepEqual([row.status, row.input.command], ["failed", "ls"]);
+});
+
+// regression: #423
+test("a long reason from Monitor is cut by its bytes", () => {
+  const row = fitAuditRow({ tool: "Bash", input: { a: "x".repeat(900) }, would_be_reason: "é".repeat(1000), error_message: "é".repeat(800) });
+  assert.ok(Buffer.byteLength(JSON.stringify(row)) < QUEUE_LINE_CAP);
+  assert.match(row.would_be_reason, / \[cut, 2000 bytes\]$/);
+});
+
+test("a cut never leaves half of an emoji", () => {
+  for (const start of ["", "x", "xx", "xxx"]) {
+    const row = fitAuditRow({ tool: "Bash", error_message: start + "😀".repeat(2000) });
+    assert.ok(row.error_message.isWellFormed(), JSON.stringify(row.error_message.slice(-30)));
   }
 });
 

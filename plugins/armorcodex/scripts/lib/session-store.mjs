@@ -4,7 +4,7 @@ import { noteOutcome } from "./backend-posture.mjs";
 import { nowEpochSeconds } from "./common.mjs";
 import { edgeFor, plugin } from "./edge.mjs";
 import { isAlive, readJson, readNdjsonLines, renameIfExists, withFileLock, writeJson } from "./fs-store.mjs";
-import { extractAllowedActions } from "./intent.mjs";
+import { holdsOldPlan } from "./intent.mjs";
 import { REVOKE_QUEUE, keeperRequest, queueRevoke } from "./keeper-session.mjs";
 import { loadRuntimeState, updateRuntimeLocked } from "./runtime-state.mjs";
 
@@ -31,14 +31,13 @@ function withKeeperState(session) {
       ...session,
       intentTokenRaw: JSON.stringify(state.token),
       plan: state.plan,
-      allowedActions: [...extractAllowedActions(state.plan)],
       expiresAt: state.token.expiresAt,
       planCheck: state.token.planCheck ?? null
     };
   }
   const { expiresAt: _expiresAt, planCheck: _planCheck, ...rest } = session;
   const plan = state.plan ?? session.plan;
-  return { ...rest, intentTokenRaw: "", ...(plan ? { plan, allowedActions: [...extractAllowedActions(plan)] } : {}) };
+  return { ...rest, intentTokenRaw: "", ...(plan ? { plan } : {}) };
 }
 
 export function runtimeSessionStore(config, login) {
@@ -88,16 +87,29 @@ async function recordLocalPlan(config, sessionId, plan) {
   await updateRuntimeLocked(config.runtimeFile, (state) => {
     const { keeper, expiresAt: _expiresAt, planCheck: _planCheck, ...session } = state.sessions[sessionId] ?? {};
     replaced = keeper;
-    const allowedActions = [...extractAllowedActions(plan)];
-    state.sessions[sessionId] = { ...session, plan, allowedActions, intentTokenRaw: "", updatedAt: nowEpochSeconds() };
+    state.sessions[sessionId] = { ...session, plan, intentTokenRaw: "", updatedAt: nowEpochSeconds() };
   });
   return replaced;
+}
+
+export async function dropOldPlan(config, sessionId, session) {
+  if (!holdsOldPlan(session)) return false;
+  let dropped;
+  await updateRuntimeLocked(config.runtimeFile, (state) => {
+    const current = state.sessions[sessionId];
+    if (!holdsOldPlan(current)) return;
+    const { plan: _plan, intentTokenRaw: _token, expiresAt: _expiresAt, planCheck: _planCheck, keeper, ...rest } = current;
+    dropped = keeper;
+    state.sessions[sessionId] = rest;
+  });
+  if (unexpired(dropped?.state?.token)) await queueRevoke(config, dropped.state.token, REPLACED, dropped.login);
+  return true;
 }
 
 const REGISTER_ATTEMPTS = 3;
 const REPLACED = "armorcodex:session-replaced";
 
-export async function recordPlan(config, sessionId, plan, { login, policyHash }) {
+export async function recordPlan(config, sessionId, plan, login) {
   if (!login) {
     const replaced = await recordLocalPlan(config, sessionId, plan);
     if (unexpired(replaced?.state?.token)) {
@@ -105,11 +117,12 @@ export async function recordPlan(config, sessionId, plan, { login, policyHash })
     }
     return null;
   }
+  await dropOldPlan(config, sessionId, (await loadRuntimeState(config.runtimeFile)).sessions[sessionId]);
   const store = runtimeSessionStore(config, login);
   for (let attempt = 0; attempt < REGISTER_ATTEMPTS; attempt++) {
     const session = (await loadRuntimeState(config.runtimeFile)).sessions[sessionId];
     const generation = session?.keeper?.login === login ? session.keeper.generation : 0;
-    const request = keeperRequest(session, plan, { login, policyHash });
+    const request = keeperRequest(session, plan, login);
     let replaced;
     const applied = await store.update(sessionId, generation, (current) => {
       replaced = current?.login === login ? undefined : current;
@@ -153,20 +166,23 @@ async function sendQueuedRevokes(config, login, edge) {
   }
 }
 
+const REFUSALS = new Set(["InvalidTokenException", "IntentReanchorException"]);
 const refusedStatus = (error) => {
-  const status = error?.name === "InvalidTokenException" ? error.status : null;
+  const status = REFUSALS.has(error?.name) ? error.statusCode : null;
+  // A 401 or 403 with no code came from something in front of ArmorIQ.
+  if ((status === 401 || status === 403) && !error.error) return null;
   return Number.isInteger(status) && status >= 400 && status < 500 && !NOT_REFUSALS.has(status) ? status : null;
 };
 
 const refusalReason = (error) => error.message.replace(/^Token issuance failed:\s*/, "");
 
 async function settleRefusal(store, sessionId, before, errors) {
-  const refusal = errors.find((error) => refusedStatus(error) && error.status !== 413);
+  const refusal = errors.find((error) => refusedStatus(error) && error.statusCode !== 413);
   if (!refusal || before?.state.kind !== "pending") return;
   const record = await store.read(sessionId);
   const state = record?.state;
   if (state?.kind !== "pending" || state.planHash !== before.state.planHash || state.attempts <= before.state.attempts) return;
-  const refused = { kind: "refused", plan: state.plan, planHash: state.planHash, status: refusal.status, reason: refusalReason(refusal) };
+  const refused = { kind: "refused", plan: state.plan, planHash: state.planHash, status: refusal.statusCode, reason: refusalReason(refusal) };
   await store.update(sessionId, record.generation, (current) => ({ ...current, state: refused }));
 }
 
@@ -192,7 +208,8 @@ export async function keepSessions(config) {
       })
       .catch((error) => [error]);
     for (const error of errors) {
-      if (!refusedStatus(error) || error.status === 401) noteOutcome(config, error);
+      const status = refusedStatus(error);
+      if (!status || status === 401) noteOutcome(config, status ? { status } : error);
     }
     await settleRefusal(store, sessionId, before, errors);
   }
@@ -209,6 +226,7 @@ export function keeperProblem(keeper, now = Date.now()) {
       : null;
   const why = {
     refused: () => `ArmorIQ refused to issue this session's token (HTTP ${state.status}: ${state.reason}). ${register}`,
+    plan_refused: () => `ArmorIQ refused this session's plan (${state.path}: ${state.message}). ${register}`,
     too_large: () => `ArmorIQ cannot sign this session's plan because it is too large. ${register}`,
     revoked: () => `this session's ArmorIQ token was revoked. ${register}`,
     pending: () => overdue("issued this session's token"),

@@ -7,12 +7,12 @@ A side-by-side accounting of what each plugin does and where they differ. Most d
 | Aspect | ArmorClaude | ArmorCodex |
 | --- | --- | --- |
 | Target | Claude Code (CLI + Desktop) | OpenAI Codex (CLI + Desktop) |
-| Tool coverage | Every tool the agent calls | Bash, `apply_patch` (file edits), MCP tool calls — verified end-to-end. Outside coverage today: `list_dir`, `view_image`, `web_search`, `mcp_resource`, orchestration tools |
+| Tool coverage | Every tool the agent calls | Shell commands, `apply_patch`, MCP tools and the other function tools. `web_search`, `tool_search` and input typed into a running command do not reach the hooks |
 | Plan registration paths | MCP `register_intent_plan` + `ExitPlanMode` capture | MCP `register_intent_plan` only |
 | Install command | `claude plugin install armorclaude@armoriq` | `bash install_armorcodex.sh` (CLI 0.125.0 has no `plugin install` subcommand yet) |
 | MCP server discovery | Project-level `.mcp.json` auto-loaded | Must be wired into `~/.codex/config.toml` |
 | Audit events | Success + failure (`PostToolUse` + `PostToolUseFailure`) | Success only — Codex doesn't emit `PostToolUseFailure` |
-| Lifecycle events | `SessionStart`, `SessionEnd`, `Stop` | `SessionStart`, `Stop` — Codex doesn't emit `SessionEnd` |
+| Lifecycle events | `SessionStart`, `SessionEnd`, `Stop` | `SessionStart`, `SessionEnd`, `Stop` |
 | Approval gating | Not exposed by Claude harness | `PermissionRequest` handler (Codex-specific) |
 | Default token validity | 60 seconds | 600 seconds (multi-step friendly) |
 | Windows support | Yes | No (Codex hooks disabled on Windows) |
@@ -24,9 +24,8 @@ These gaps are all upstream Codex platform limits — not implementation gaps in
 | Feature | Why it's not in ArmorCodex |
 | --- | --- |
 | **`ExitPlanMode` plan-mode capture (Plan Path B)** | Codex has no plan-mode hook event. Claude Code emits `ExitPlanMode` when the user approves a plan; we intercept it and lift the plan into our intent token. Codex Desktop has a "Plan mode" toggle, but it does not emit a hook event — it just constrains the agent's permissions for that turn. |
-| **Hook coverage for `list_dir`, `view_image`, `web_search`, orchestration tools** | Their handlers don't implement `pre_tool_use_payload` upstream, so no hook event is emitted. (`Bash`, `apply_patch`/file edits, and MCP tool calls *do* emit events and are gated by ArmorCodex.) |
+| **Hook coverage for `web_search`, `tool_search`, `write_stdin`** | Codex sends no hook for them. A shell hook also leaves out the command's directory and options. See [`CODEX_HARNESS_LIMITATIONS.md`](CODEX_HARNESS_LIMITATIONS.md). |
 | **`PostToolUseFailure` event for failed tool calls** | Not emitted by Codex. ArmorClaude routes failed Bash to a separate audit path; ArmorCodex collapses success + fail into one `PostToolUse`. |
-| **`SessionEnd` cleanup event** | Not emitted by Codex. Session state is pruned by the next session start instead. |
 | **Matcher filtering on `UserPromptSubmit` and `Stop`** | Matcher field is silently ignored by Codex. ArmorCodex does in-script filtering instead. |
 | **Native `<plugin> install` flow** | Claude CLI ships `claude plugin install`. Codex CLI 0.125.0 only has `marketplace add/upgrade/remove` — `install` doesn't exist yet. ArmorCodex's installer wires hooks + MCP via direct `~/.codex/config.toml` edits. |
 | **Auto-loaded project-level `.mcp.json`** | Claude Code reads `<repo>/.mcp.json` automatically. Codex requires `[mcp_servers.*]` blocks in `~/.codex/config.toml`. |
@@ -61,12 +60,12 @@ These pieces are functionally equivalent on both sides — the same code with `a
 
 ## Net Read
 
-- **ArmorClaude is broader in coverage** because Claude Code's hook harness is more complete: every tool fires hooks, `ExitPlanMode` exists, `PostToolUseFailure` and `SessionEnd` are emitted, and matcher filtering works.
+- **ArmorClaude is broader in coverage** because Claude Code's hook harness is more complete: every tool fires hooks, `ExitPlanMode` exists, `PostToolUseFailure` is emitted, and matcher filtering works.
 - **ArmorCodex is more hardened** because the Codex port forced us to handle real-world edge cases: token refresh, atomic writes, secret redaction, fail-closed payload validation, idempotent installs.
 - **Together they cover the full set of ArmorIQ enforcement features** — every capability in one is either also in the other or genuinely impossible there due to platform constraints documented in [`CODEX_HARNESS_LIMITATIONS.md`](CODEX_HARNESS_LIMITATIONS.md).
 
 ## Action Items Worth Tracking
 
 - Backport ArmorCodex's hardening (atomic writes, secret redaction, corrupt-JSON recovery, stricter sanitization) to ArmorClaude.
-- Watch Codex release notes for: non-Bash hook coverage, `PostToolUseFailure`/`SessionEnd` events, native `plugin install` subcommand, `.mcp.json` auto-load, `ExitPlanMode`-equivalent event.
+- Watch Codex release notes for: `PostToolUseFailure` events, native `plugin install` subcommand, `.mcp.json` auto-load, `ExitPlanMode`-equivalent event.
 - Build compensating layers for non-Bash coverage on Codex (MCP-gateway proxy, fswatch daemon, transcript-replay audit) — see roadmap discussion.

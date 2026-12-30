@@ -4,6 +4,27 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+ArmorIQ's servers no longer accept plans from 0.4.0 and earlier. Update, then restart Codex.
+
+### Changed
+- `register_intent_plan` takes each step's arguments in `arguments` and writes a version 2 plan, the only format ArmorIQ's servers now accept (#403). Every argument is an exact value, `{"free": null}` or `{"deferred": "step 1"}`. A step that states no arguments is rejected with what to state. `metadata.inputs` is gone.
+- An MCP step is planned under its server and tool, the same pair a held call is checked with, so a held MCP call no longer fails as unplanned.
+- The token is minted and re-anchored with the prompt and turn the plan was registered in.
+- A planned tool called with other arguments runs, and its audit row names the step and the argument under `armoriq_plan`. ArmorCodex used to block it when the step stated arguments.
+- When ArmorIQ refuses a plan, the next call is blocked with ArmorIQ's message.
+- A plan and token from an earlier version are dropped on the session's next call, and Codex registers again. A Codex that was open during the update has to be restarted.
+- ArmorCodex no longer sends a policy with each mint. ArmorIQ applies its own.
+- ArmorCodex depends on `@armoriq/sdk` ^1.3.1.
+- `CODEX_HARNESS_LIMITATIONS.md` describes Codex 0.180.0: which tools reach the hooks, and which shell options a hook does not hold (#407).
+- A call's own argument named `armoriq_plan` or `armoriq_policy` is kept in its audit row as `arg:armoriq_plan` or `arg:armoriq_policy`, so it is never taken for ArmorCodex's record.
+
+### Fixed
+- A failed call with a long error leaves its audit row, with the error cut. Text that is not plain ASCII keeps its preview when a row is cut (#423).
+- A cut input keeps the policy record and the plan record, and a long argument name no longer loses the row (#406).
+- A Codex session keeps its turn count: over an hour after its token expired, where it keeps its plan too, and when it is resumed within 30 days (#408).
+
 ## [0.4.0] - 2026-12-29
 
 ### Changed

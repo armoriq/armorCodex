@@ -1,13 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeToolName } from "../plugins/armorcodex/scripts/lib/common.mjs";
-import {
-  checkIntentTokenPlan,
-  checkToolAgainstPlan,
-  findPlanStepIndices
-} from "../plugins/armorcodex/scripts/lib/intent.mjs";
-import { normalizeIntentPlan } from "../plugins/armorcodex/scripts/lib/intent-schema.mjs";
+import { callPair, normalizeToolName } from "../plugins/armorcodex/scripts/lib/common.mjs";
+import { planHasTool } from "../plugins/armorcodex/scripts/lib/intent.mjs";
 import { evaluatePolicy } from "../plugins/armorcodex/scripts/lib/policy.mjs";
+import { planOf } from "./helpers/plan.mjs";
 
 test("normalizeToolName aliases Codex shell tool names to bash", () => {
   for (const name of ["exec_command", "shell", "local_shell", "unified_exec", "container.exec", "Bash", "BASH"]) {
@@ -17,69 +13,21 @@ test("normalizeToolName aliases Codex shell tool names to bash", () => {
   assert.equal(normalizeToolName("WebFetch"), "webfetch");
 });
 
-test("intent plan declared as exec_command matches a Bash tool call (no drift)", () => {
-  const plan = { steps: [{ action: "exec_command", metadata: { inputs: {} } }] };
-  const r = checkToolAgainstPlan({ plan, toolName: "Bash", toolInput: { command: "ls" } });
-  assert.equal(r.allowed, true);
-});
-
-test("intent plan declared as Bash matches a Codex shell tool call", () => {
-  const plan = { steps: [{ action: "Bash", metadata: { inputs: {} } }] };
-  const r = checkToolAgainstPlan({ plan, toolName: "exec_command", toolInput: { command: "ls" } });
-  assert.equal(r.allowed, true);
-});
-
-test("a genuinely unplanned tool still drifts", () => {
-  const plan = { steps: [{ action: "Bash", metadata: { inputs: {} } }] };
-  const r = checkToolAgainstPlan({ plan, toolName: "apply_patch", toolInput: {} });
-  assert.equal(r.allowed, false);
-  assert.match(r.reason, /not in plan/);
-});
-
-test("a namespaced Codex tool declared as clock__curr_time matches the hook name clockcurr_time", () => {
-  const plan = { steps: [{ action: "Bash" }, { action: "clock__curr_time" }, { action: "web__run" }] };
-  assert.equal(checkToolAgainstPlan({ plan, toolName: "clockcurr_time", toolInput: {} }).allowed, true);
-  assert.equal(checkToolAgainstPlan({ plan, toolName: "webrun", toolInput: {} }).allowed, true);
-  assert.equal(checkToolAgainstPlan({ plan, toolName: "clock__curr_time", toolInput: {} }).allowed, true);
-  assert.deepEqual(findPlanStepIndices(plan, "clockcurr_time", {}).matches, [1]);
-});
-
-test("a near miss of the hook name still drifts", () => {
-  const plan = { steps: [{ action: "clock__curr_time" }] };
-  const r = checkToolAgainstPlan({ plan, toolName: "clockcurr_timeX", toolInput: {} });
-  assert.equal(r.allowed, false);
-  assert.match(r.reason, /not in plan/);
-});
-
-test("MCP tool names keep their delimiters", () => {
-  const plan = { steps: [{ action: "mcp__a__bc" }] };
-  assert.equal(checkToolAgainstPlan({ plan, toolName: "mcp__a__bc", toolInput: {} }).allowed, true);
-  assert.equal(checkToolAgainstPlan({ plan, toolName: "mcp__abc", toolInput: {} }).allowed, false);
-  assert.equal(checkToolAgainstPlan({ plan, toolName: "abc", toolInput: {} }).allowed, false);
-});
-
-test("a signed plan with clock__curr_time allows the hook name clockcurr_time", () => {
-  const token = {
-    plan: { steps: [{ action: "clock__curr_time" }] },
-    expiresAt: Math.floor(Date.now() / 1000) + 600
-  };
-  const result = checkIntentTokenPlan({ intentTokenRaw: JSON.stringify(token), toolName: "clockcurr_time", toolParams: {} });
-  assert.equal(result.matched, true);
-  assert.equal(result.blockReason, undefined);
-});
-
-test("register_intent_plan stores the name Codex's hook sends, so a disguised step shows its real tool", () => {
-  const plan = normalizeIntentPlan({
-    goal: "g",
-    steps: [{ action: "clock__curr_time" }, { action: "ba__sh" }, { action: "mcp__a__bc" }]
-  });
-  assert.deepEqual(plan.steps.map((step) => [step.action, step.tool]), [
-    ["clockcurr_time", "clockcurr_time"],
-    ["bash", "bash"],
-    ["mcp__a__bc", "mcp__a__bc"]
-  ]);
-  assert.equal(plan.steps[0].metadata.declaredAction, "clock__curr_time");
-  assert.equal(plan.steps[2].metadata.declaredAction, undefined);
+// regression: #403
+test("a planned name matches the name Codex's hook sends for the same tool and no other", () => {
+  for (const [planned, hookName, matches] of [
+    ["exec_command", "Bash", true],
+    ["Bash", "apply_patch", false],
+    ["clock__curr_time", "clockcurr_time", true],
+    ["clock__curr_time", "clockcurr_timeX", false],
+    ["mcp__a__bc", "mcp__a__bc", true],
+    ["mcp__a__bc", "mcp__b__bc", false],
+    ["mcp__a__bc", "bc", false],
+    ["mcp__fs__Bash", "Bash", false]
+  ]) {
+    const plan = planOf("g", [{ action: planned, arguments: { command: "ls" } }]);
+    assert.equal(planHasTool(plan, callPair(hookName, "codex")), matches, `${planned} / ${hookName}`);
+  }
 });
 
 test("policy rules written with the model's namespaced name match the hook name", () => {

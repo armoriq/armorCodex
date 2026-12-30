@@ -1,183 +1,31 @@
-import { isPlainObject, isSubsetValue, normalizeToolName } from "./common.mjs";
+const PLAN_VERSION = "2";
 
-export function extractPlanFromIntentToken(raw) {
-  if (typeof raw !== "string" || !raw.trim()) {
-    return null;
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!isPlainObject(parsed)) {
-    return null;
-  }
-  const rawToken = isPlainObject(parsed.rawToken) ? parsed.rawToken : undefined;
-  const planCandidate =
-    (rawToken && isPlainObject(rawToken.plan) ? rawToken.plan : undefined) ||
-    (isPlainObject(parsed.plan) ? parsed.plan : undefined) ||
-    (isPlainObject(parsed.token) && isPlainObject(parsed.token.plan) ? parsed.token.plan : undefined);
-  if (!planCandidate) {
-    return null;
-  }
-  const expiresAt =
-    Number.isFinite(parsed.expiresAt)
-      ? parsed.expiresAt
-      : isPlainObject(parsed.token) && Number.isFinite(parsed.token.expires_at)
-        ? parsed.token.expires_at
-        : undefined;
-  return { plan: planCandidate, expiresAt };
-}
+export const PLAN_EXAMPLE = JSON.stringify({
+  goal: "Fix the failing test and report it",
+  steps: [
+    { action: "Bash", arguments: { command: "npm test" } },
+    { action: "apply_patch", arguments: { command: { free: null } } },
+    { action: "mcp__github__add_comment", arguments: { issue: 12, body: { deferred: "step 1" } } }
+  ]
+});
 
-function stepAction(step) {
-  if (typeof step.action === "string") return step.action;
-  return typeof step.tool === "string" ? step.tool : "";
-}
+export const PLAN_RULES =
+  "Each step is one tool call: `action` is the tool's name and `arguments` names every argument the call will pass. " +
+  'Give an argument its exact value, {"free": null} for text you will write when you make the call, or ' +
+  '{"deferred": "step 1"} for a value an earlier step returns. A file path is always its exact value. ' +
+  "Use {} only for a tool that takes no arguments. " +
+  "A shell command is `Bash` (not `exec_command`) and a file edit is `apply_patch`. Each takes one argument, `command`: " +
+  "the whole command line, or the patch text, as one string. Leave out `workdir` and the other shell options, " +
+  "which Codex does not send to ArmorCodex. For an MCP tool use its full name, such as `mcp__github__add_comment`. " +
+  `Example: ${PLAN_EXAMPLE}`;
 
-function stepMatchesTool(step, normalizedTool) {
-  return isPlainObject(step) && normalizeToolName(stepAction(step)) === normalizedTool;
-}
+export const PLAN_REQUEST =
+  "Call register_intent_plan with a plan of the whole task that names every argument of each step, then retry the tool. " +
+  `Format: ${PLAN_EXAMPLE}`;
 
-export function extractAllowedActions(plan) {
-  const allowed = new Set();
-  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
-  for (const step of steps) {
-    if (isPlainObject(step) && stepAction(step).trim()) {
-      allowed.add(normalizeToolName(stepAction(step)));
-    }
-  }
-  return allowed;
-}
+export const currentPlan = (session) => (session?.plan?.version === PLAN_VERSION ? session.plan : null);
 
-function getStepInputCandidates(step) {
-  const candidates = [];
-  if (isPlainObject(step.metadata) && isPlainObject(step.metadata.inputs)) {
-    candidates.push(step.metadata.inputs);
-  }
-  if (isPlainObject(step.params)) {
-    candidates.push(step.params);
-  }
-  if (isPlainObject(step.arguments)) {
-    candidates.push(step.arguments);
-  }
-  return candidates;
-}
+export const holdsOldPlan = (session) =>
+  [session?.plan, session?.keeper?.state?.plan].some((plan) => plan && plan.version !== PLAN_VERSION);
 
-export function findPlanStepIndices(plan, toolName, toolParams) {
-  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
-  const normalizedTool = normalizeToolName(toolName);
-  const matches = [];
-  const paramMatches = [];
-  for (let idx = 0; idx < steps.length; idx += 1) {
-    const step = steps[idx];
-    if (!stepMatchesTool(step, normalizedTool)) {
-      continue;
-    }
-    matches.push(idx);
-    if (toolParams) {
-      const inputCandidates = getStepInputCandidates(step);
-      if (inputCandidates.some((inputs) => isSubsetValue(inputs, toolParams))) {
-        paramMatches.push(idx);
-      }
-    }
-  }
-  return { matches, paramMatches };
-}
-
-export function checkToolAgainstPlan({ plan, toolName, toolInput }) {
-  const normalizedTool = normalizeToolName(toolName);
-  const steps = Array.isArray(plan?.steps) ? plan.steps : [];
-  if (!steps.length) {
-    return { allowed: false, reason: "ArmorCodex intent plan is empty" };
-  }
-  const matches = steps.filter((step) => stepMatchesTool(step, normalizedTool));
-  if (!matches.length) {
-    return { allowed: false, reason: `ArmorCodex intent drift: tool not in plan (${toolName})` };
-  }
-  if (!isPlainObject(toolInput)) {
-    return { allowed: true };
-  }
-  let sawConstrainedMatch = false;
-  for (const step of matches) {
-    const inputCandidates = getStepInputCandidates(step);
-    if (inputCandidates.length === 0) {
-      return { allowed: true };
-    }
-    sawConstrainedMatch = true;
-    for (const candidate of inputCandidates) {
-      if (isSubsetValue(candidate, toolInput)) {
-        return { allowed: true };
-      }
-      if (isPlainObject(candidate) && isPlainObject(toolInput)) {
-        const declaredKeys = Object.keys(candidate);
-        if (declaredKeys.length > 0) {
-          const overlappingKeys = declaredKeys.filter((k) => k in toolInput);
-          if (overlappingKeys.length === 0) {
-            return { allowed: true };
-          }
-        }
-      }
-    }
-  }
-  if (sawConstrainedMatch) {
-    return {
-      allowed: false,
-      reason: `ArmorCodex intent mismatch: parameters not allowed for ${toolName}`
-    };
-  }
-  return { allowed: true };
-}
-
-export function checkIntentTokenPlan({ intentTokenRaw, toolName, toolParams }) {
-  const parsed = extractPlanFromIntentToken(intentTokenRaw);
-  if (!parsed) {
-    return { matched: false };
-  }
-  if (parsed.expiresAt && Date.now() / 1000 > parsed.expiresAt) {
-    return {
-      matched: true,
-      blockReason:
-        "ArmorIQ intent token expired — call register_intent_plan to refresh, then retry",
-      plan: parsed.plan
-    };
-  }
-  const allowedActions = extractAllowedActions(parsed.plan);
-  if (!allowedActions.has(normalizeToolName(toolName))) {
-    return {
-      matched: true,
-      blockReason: `ArmorIQ intent drift: tool not in plan (${toolName})`,
-      plan: parsed.plan
-    };
-  }
-
-  if (isPlainObject(toolParams)) {
-    const paramCheck = checkToolAgainstPlan({
-      plan: parsed.plan,
-      toolName,
-      toolInput: toolParams
-    });
-    if (!paramCheck.allowed) {
-      return {
-        matched: true,
-        blockReason: paramCheck.reason,
-        plan: parsed.plan
-      };
-    }
-  }
-
-  return {
-    matched: true,
-    params: isPlainObject(toolParams) ? toolParams : undefined,
-    plan: parsed.plan
-  };
-}
-
-/**
- * The policy CSRG signs into the token. CSRG reads it as an allow/deny list and
- * refuses every plan step when it has no allow list, so a held call could never
- * pass the backend's step check. Local rules are already enforced in PreToolUse.
- */
-export function csrgIntentPolicy(policyHash) {
-  return { allow: ["*"], deny: [], metadata: { source: "codex", policyHash: policyHash ?? "" } };
-}
+export const planHasTool = (plan, { mcp, tool }) => plan.steps.some((step) => step.mcp === mcp && step.tool === tool);

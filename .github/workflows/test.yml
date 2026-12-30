@@ -24,6 +24,10 @@ jobs:
         with:
           node-version: 22
 
+      - name: main runs on the stable SDK, not @armoriq/sdk-dev
+        if: github.base_ref == 'main'
+        run: test "$(jq '.dependencies["@armoriq/sdk"] | contains("sdk-dev")' plugins/armorcodex/package.json)" = false
+
       - name: Install
         working-directory: plugins/armorcodex
         run: npm ci --ignore-scripts
