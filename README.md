@@ -109,8 +109,8 @@ Core environment variables:
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ARMORCODEX_MODE` | `enforce` | Signed out: `enforce` blocks failures, `monitor` logs only. Signed in, the [workspace mode](#workspace-mode) decides |
-| `ARMORIQ_ORG_MODE` | unset | `enforce` makes this machine block whatever the workspace mode says |
+| `ARMORCODEX_MODE` | `monitor` signed out | Signed out: `monitor` blocks only what your local policy blocks, `enforce` also blocks calls without a plan. Signed in, leave it unset and the [workspace mode](#workspace-mode) decides |
+| `ARMORIQ_ORG_MODE` | unset | `enforce` makes this machine block whatever the workspace mode says, and while signed out unless `ARMORCODEX_MODE=monitor` |
 | `ARMORCODEX_INTENT_REQUIRED` | `true` | Require a registered intent plan before Bash |
 | `ARMORCODEX_DATA_DIR` | `~/.codex/armorcodex` | Runtime and policy storage |
 | `ARMORCODEX_VALIDITY_SECONDS` | `3600` | Intent token lifetime. Values above 3600 are capped at 3600, the most ArmorIQ issues |

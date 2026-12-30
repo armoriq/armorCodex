@@ -5,6 +5,7 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 ## [Unreleased]
 
 ### Changed
+- Signed out, ArmorCodex runs in Monitor unless `ARMORCODEX_MODE=enforce` or `ARMORIQ_ORG_MODE=enforce` is set. It used to block calls without a plan. Your local policy still blocks. Signed in, the workspace mode decides as before, and a login file that cannot be read still enforces.
 - `register_intent_plan` takes each step's arguments in `arguments` and writes a version 2 plan, the only format ArmorIQ's servers now accept (#403). Every argument is an exact value, `{"free": null}` or `{"deferred": "step 1"}`. A step that states no arguments is rejected with what to state. `metadata.inputs` is gone.
 - An MCP step is planned under its server and tool, the same pair a held call is checked with, so a held MCP call no longer fails as unplanned.
 - The token is minted and re-anchored with the prompt and turn the plan was registered in.
