@@ -639,7 +639,8 @@ export async function handlePermissionRequest(input, config) {
       return withSystemMessage({}, `ArmorIQ: a workspace member approved this ${toolName} call.`);
     }
   }
-  if (decision.verdict !== "allow" && shouldDeny(config)) {
+  const localBlock = decision.verdict === "block" && (decision.record.source !== "v2" || decision.localBlocks);
+  if (localBlock || (decision.verdict !== "allow" && shouldDeny(config))) {
     const reason =
       decision.record.source === "v2"
         ? v2BlockReason(toolName, decision)

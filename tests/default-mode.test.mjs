@@ -64,12 +64,12 @@ test("a damaged profile for this backend enforces; another backend's login is si
   assert.equal(config.mode, "enforce");
 });
 
-test("signed out, a command without a plan runs by default and is denied in enforce", (t) => {
+test("signed out, a command without a plan runs by default, and the local policy still blocks", (t) => {
   const home = tempHome(t);
-  const hook = (env) => {
+  const hook = (env, event = "PreToolUse") => {
     const run = spawnSync(process.execPath, [HOOK_ROUTER], {
       env: { PATH: process.env.PATH, HOME: home, TMPDIR: os.tmpdir(), BACKEND_ENDPOINT: BACKEND, ARMORCODEX_DATA_DIR: path.join(home, "data"), ...env },
-      input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", cwd: home, tool_name: "Bash", tool_input: { command: "ls" } }),
+      input: JSON.stringify({ hook_event_name: event, session_id: "s1", cwd: home, tool_name: "Bash", tool_input: { command: "ls" } }),
       encoding: "utf8"
     });
     assert.equal(run.status, 0, run.stderr);
@@ -77,4 +77,10 @@ test("signed out, a command without a plan runs by default and is denied in enfo
   };
   assert.doesNotMatch(hook({}), /deny/);
   assert.match(hook({ ARMORCODEX_MODE: "enforce" }), /"permissionDecision":"deny"/);
+
+  assert.doesNotMatch(hook({}, "PermissionRequest"), /deny/);
+  const rules = [{ id: "no-bash", action: "deny", tool: "Bash" }];
+  fs.writeFileSync(path.join(home, "data", "policy.json"), JSON.stringify({ version: 1, policy: { rules }, history: [] }));
+  assert.match(hook({}), /"permissionDecision":"deny"/);
+  assert.match(hook({}, "PermissionRequest"), /"behavior":"deny"/);
 });
