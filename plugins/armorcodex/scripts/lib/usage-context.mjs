@@ -1,7 +1,7 @@
 import { keyOwner } from "./key-owner.mjs";
 import { loadConfig } from "./config.mjs";
 import { deviceIdentity } from "./device.mjs";
-import { getSdkClient } from "./intent.mjs";
+import { edgeFor, plugin } from "./edge.mjs";
 import { liveDir, loginCutoff } from "./live-usage.mjs";
 
 export async function prepareUsage(log) {
@@ -19,5 +19,8 @@ export async function prepareUsage(log) {
     userId: config.userId,
     deviceId,
   });
-  return { config, client: getSdkClient(config), dir, cutoff, deviceId, deviceName };
+  const edge = edgeFor(config, { inProcessHook: false });
+  if (edge.kind !== "ready") return log("not signed in to ArmorIQ, nothing sent");
+  const client = plugin().usageClient(edge, config.apiKey);
+  return { config, client, dir, cutoff, deviceId, deviceName };
 }

@@ -3,8 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { buildAuthHeaders } from "../plugins/armorcodex/scripts/lib/common.mjs";
-import { CLIENT } from "../plugins/armorcodex/scripts/lib/client-identity.mjs";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
 import { signIn, withHome } from "./helpers/login.mjs";
 
@@ -60,9 +58,4 @@ test("a malformed or empty document yields no key rather than throwing", (t) => 
     credentialsFile(dir, body);
     assert.equal(load(dir).apiKey, "", body);
   }
-});
-
-test("backend requests carry the client version so the backend can see this build", () => {
-  const headers = buildAuthHeaders({ apiKey: "ak_live_codex" });
-  assert.equal(headers["X-ArmorIQ-Client"], `armorcodex/${CLIENT.version}`);
 });

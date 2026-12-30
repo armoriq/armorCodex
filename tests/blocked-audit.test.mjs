@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { handlePermissionRequest, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const PLAN_ID = randomUUID();
 const SESSION = "sess-blocked";
@@ -20,7 +21,6 @@ async function setup({ mode = "enforce", withPlan = true, rules = [] } = {}) {
     apiKey: "ak_test_blockedrow000000000000000000",
     auditEnabled: true,
     useSdkIntent: false,
-    intentEndpoint: "",
     intentRequired: true,
     llmId: "openai-codex",
     mcpName: "codex",
@@ -38,16 +38,6 @@ async function setup({ mode = "enforce", withPlan = true, rules = [] } = {}) {
   return config;
 }
 
-async function walRows(config) {
-  try {
-    const raw = await readFile(path.join(config.dataDir, "audit", "current.jsonl"), "utf8");
-    return raw.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
-}
-
 const preToolUse = (config, toolName, toolInput = {}) =>
   handlePreToolUse({ hook_event_name: "PreToolUse", session_id: SESSION, tool_name: toolName, tool_input: toolInput }, config);
 
@@ -55,7 +45,7 @@ test("a tool outside the plan is denied and leaves one blocked row linked to the
   const config = await setup();
   const decision = await preToolUse(config, "mcp__serena__get_current_config");
   assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
-  const rows = await walRows(config);
+  const rows = queuedRows(config.dataDir);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
   assert.equal(rows[0].tool, "mcp__serena__get_current_config");
@@ -70,14 +60,14 @@ test("a policy deny leaves a blocked row at the planned step", async () => {
   const config = await setup({ rules: [{ id: "no-bash", action: "deny", tool: "Bash" }] });
   const decision = await preToolUse(config, "Bash", { command: "ls" });
   assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
-  const rows = await walRows(config);
+  const rows = queuedRows(config.dataDir);
   assert.deepEqual(rows.map((row) => [row.status, row.step_index]), [["blocked", 0]]);
 });
 
 test("a deny with no plan registered leaves a blocked row without a plan id", async () => {
   const config = await setup({ withPlan: false });
   await preToolUse(config, "Bash", { command: "ls" });
-  const rows = await walRows(config);
+  const rows = queuedRows(config.dataDir);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
   assert.equal(rows[0].plan_id, undefined);
@@ -87,7 +77,7 @@ test("a deny with no plan registered leaves a blocked row without a plan id", as
 test("monitor mode denies nothing and writes no blocked row", async () => {
   const config = await setup({ mode: "monitor" });
   assert.equal(await preToolUse(config, "mcp__serena__get_current_config"), null);
-  assert.deepEqual(await walRows(config), []);
+  assert.deepEqual(queuedRows(config.dataDir), []);
 });
 
 test("a PermissionRequest the policy denies leaves one blocked row, like a PreToolUse deny", async () => {
@@ -102,7 +92,7 @@ test("a PermissionRequest the policy denies leaves one blocked row, like a PreTo
     config
   );
   assert.equal(decision?.hookSpecificOutput?.decision?.behavior, "deny");
-  const rows = await walRows(config);
+  const rows = queuedRows(config.dataDir);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "blocked");
   assert.equal(rows[0].tool, "Bash");
@@ -121,5 +111,5 @@ test("a PermissionRequest the policy allows writes no row", async () => {
     config
   );
   assert.equal(decision, null);
-  assert.deepEqual(await walRows(config), []);
+  assert.deepEqual(queuedRows(config.dataDir), []);
 });

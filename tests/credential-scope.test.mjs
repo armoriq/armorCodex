@@ -11,8 +11,7 @@ const requireSdk = createRequire(
 );
 const { saveLoginProfile, saveProfile, loadLoginContext } =
   requireSdk("@armoriq/sdk");
-const build = requireSdk("@armoriq/sdk/dist/_build_env.js");
-const DEFAULT_BACKEND = build.ENDPOINTS[build.ARMORIQ_ENV].backend;
+const DEFAULT_BACKEND = "https://api.armoriq.ai";
 const LOCAL = "http://127.0.0.1:3920";
 const KEY = "ak_test_savedlogin0000000000000000";
 

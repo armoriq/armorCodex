@@ -26,10 +26,10 @@ async function withServer(fn) {
   });
   const client = new Client({ name: "plan-session-test", version: "0.0.0" });
   await client.connect(transport);
-  const register = async (meta) => {
+  const register = async (meta, args = { goal: "list files", steps: [{ action: "Bash" }] }) => {
     const result = await client.callTool({
       name: "register_intent_plan",
-      arguments: { goal: "list files", steps: [{ action: "Bash" }] },
+      arguments: args,
       ...(meta ? { _meta: meta } : {})
     });
     return result.content[0].text;
@@ -41,7 +41,9 @@ async function withServer(fn) {
       config
     );
   try {
-    await fn({ register, preToolUse, dataDir });
+    const recorded = (sessionId) =>
+      JSON.parse(fs.readFileSync(path.join(dataDir, "runtime.json"), "utf8")).sessions[sessionId].plan;
+    await fn({ register, preToolUse, dataDir, recorded });
   } finally {
     await client.close();
     fs.rmSync(home, { recursive: true, force: true });
@@ -61,7 +63,20 @@ test("a plan registered in one Codex session is enforced only in that session", 
 test("a registration without Codex's session id is rejected and stores nothing", async () => {
   await withServer(async ({ register, dataDir }) => {
     assert.match(await register(null), /Plan rejected: .*session id/);
-    const files = fs.existsSync(dataDir) ? fs.readdirSync(dataDir) : [];
-    assert.deepEqual(files.filter((name) => name.startsWith("pending-plan")), []);
+    assert.equal(fs.existsSync(path.join(dataDir, "runtime.json")), false);
+  });
+});
+
+test("a plan with steps and no goal registers, with the goal derived from the steps", async () => {
+  const rows = [
+    [{ steps: [{ action: "Write", description: "write notes.txt" }, { action: "Bash", description: " " }] }, "write notes.txt; Bash", ["Write", "Bash"]],
+    [{ steps: JSON.stringify([{ tool: "Bash", rationale: "list files" }]) }, "list files", ["Bash"]]
+  ];
+  await withServer(async ({ register, recorded }) => {
+    for (const [args, goal, actions] of rows) {
+      assert.match(await register({ sessionId: "sess-goal" }, args), new RegExp(`Intent registered: ${actions.length} steps\\.`));
+      assert.equal(recorded("sess-goal").metadata.goal, goal);
+      assert.deepEqual(recorded("sess-goal").steps.map((step) => step.action), actions);
+    }
   });
 });

@@ -3,9 +3,9 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pendingHistorySync } from "./lib/history-request.mjs";
-import { readJson, writeJson } from "./lib/fs-store.mjs";
-import { allSessions, codexHome, newBatchId, sessionFingerprint, tryFileLock } from "./lib/live-usage.mjs";
+import { pendingHistorySync } from "./lib/key-owner.mjs";
+import { readJson, tryFileLock, writeJson } from "./lib/fs-store.mjs";
+import { allSessions, codexHome, newBatchId, sessionFingerprint } from "./lib/live-usage.mjs";
 import { codexTitles } from "./lib/session-titles.mjs";
 import { sessionLatencyPayloads } from "./lib/turn-latency.mjs";
 import { prepareUsage } from "./lib/usage-context.mjs";
@@ -211,7 +211,7 @@ async function sendLatency(job, session) {
   });
   for (const payload of payloads) {
     if (Date.now() > job.deadline) return { reason: "out of time for this pass" };
-    const res = await job.client.recordTokenLatency(payload);
+    const res = await job.client.recordTokenLatency(payload, { timeoutMs: job.config.timeoutMs });
     if (!res.ok) return res;
   }
   return null;

@@ -1,17 +1,18 @@
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import path from "node:path";
 import { parseBoolean, parseInteger, parseList } from "./common.mjs";
+import { plugin } from "./edge.mjs";
 import { orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
-import { sdkModule } from "./sdk.mjs";
 
-const { ARMORIQ_ENV: BUILD_ENV, ENDPOINTS } = createRequire(import.meta.url)(
-  "@armoriq/sdk/dist/_build_env.js",
-);
+const BACKENDS = {
+  production: "https://api.armoriq.ai",
+  staging: "https://staging-api.armoriq.ai",
+  local: "http://127.0.0.1:3000",
+};
 
 const ENV_NAMES = {
-  "": BUILD_ENV,
+  "": "production",
   production: "production",
   prod: "production",
   staging: "staging",
@@ -38,23 +39,6 @@ function targetEnv(env) {
   return armoriqEnv === "production" ? "local" : armoriqEnv;
 }
 
-function pairedRow(backend) {
-  return Object.values(ENDPOINTS).find((row) => row.backend === backend);
-}
-
-const ENDPOINT_VARIABLES = {
-  proxyEndpoint: ["proxy", "PROXY_ENDPOINT or ARMORCODEX_PROXY_ENDPOINT"],
-  iapEndpoint: ["IAP", "IAP_ENDPOINT or ARMORCODEX_IAP_ENDPOINT"],
-};
-
-export function requireEndpoint(config, name) {
-  if (config[name]) return config[name];
-  const [label, variables] = ENDPOINT_VARIABLES[name];
-  throw new Error(
-    `${config.backendEndpoint} is not a known ArmorIQ backend, so ArmorCodex has no ${label} for it. Set ${variables}.`,
-  );
-}
-
 const firstSet = (env, ...names) =>
   names.map((name) => env[name]?.trim()).find(Boolean) || "";
 
@@ -65,20 +49,10 @@ function resolveEndpoints(env) {
     "ARMORCODEX_BACKEND_ENDPOINT",
     "BACKEND_ENDPOINT",
   ).replace(/\/+$/, "");
-  const paired = backendOverride
-    ? pairedRow(backendOverride)
-    : ENDPOINTS[target];
-  const iapEndpoint =
-    firstSet(env, "ARMORCODEX_IAP_ENDPOINT", "IAP_ENDPOINT") ||
-    paired?.iap ||
-    "";
   return {
-    backendEndpoint: backendOverride || ENDPOINTS[target].backend,
-    iapEndpoint,
-    proxyEndpoint:
-      firstSet(env, "ARMORCODEX_PROXY_ENDPOINT", "PROXY_ENDPOINT") ||
-      paired?.proxy ||
-      "",
+    backendEndpoint: backendOverride || BACKENDS[target],
+    proxyEndpoint: firstSet(env, "ARMORCODEX_PROXY_ENDPOINT"),
+    csrgEndpoint: firstSet(env, "ARMORCODEX_IAP_ENDPOINT"),
   };
 }
 
@@ -99,7 +73,7 @@ const PRODUCT = "armorcodex";
 
 function savedLogin(backend) {
   try {
-    return sdkModule("credentials").loadLoginContext({ backend, product: PRODUCT }) ?? flatLogin(backend);
+    return plugin().loadLoginContext({ backend, product: PRODUCT }) ?? flatLogin(backend);
   } catch (error) {
     if (typeof error?.code === "string") return null;
     throw error;
@@ -109,12 +83,12 @@ function savedLogin(backend) {
 // Logins saved by the 0.6 CLI are a flat {apiKey, orgId} file that the SDK's
 // versioned reader ignores. Production users still have them, so they keep working.
 function flatLogin(backend) {
-  if (backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend) return null;
+  if (backend.replace(/\/+$/, "") !== BACKENDS.production) return null;
   try {
     const doc = JSON.parse(readFileSync(path.join(homedir(), ".armoriq", "credentials.json"), "utf8"));
     if (doc?.version === 2 || typeof doc?.apiKey !== "string" || !doc.apiKey) return null;
     if (doc.product && doc.product !== PRODUCT) return null;
-    if (doc.backend !== undefined && (typeof doc.backend !== "string" || doc.backend.replace(/\/+$/, "") !== ENDPOINTS.production.backend)) return null;
+    if (doc.backend !== undefined && (typeof doc.backend !== "string" || doc.backend.replace(/\/+$/, "") !== BACKENDS.production)) return null;
     return { profile: { apiKey: doc.apiKey, orgId: typeof doc.orgId === "string" ? doc.orgId : "" } };
   } catch {
     return null;
@@ -132,7 +106,7 @@ export function withLogin(settings, env = process.env) {
     ...login?.profile,
   };
   const tracing = !settings.observabilityDisabled && Boolean(apiKey);
-  const orgMonitor = Boolean(apiKey) && orgMonitorFor(settings.dataDir, env);
+  const orgMonitor = Boolean(apiKey) && orgMonitorFor({ ...settings, apiKey }, env);
   return {
     ...settings,
     ...(orgMonitor && {
@@ -147,7 +121,7 @@ export function withLogin(settings, env = process.env) {
       }
     }),
     orgMonitor,
-    orgMonitorNotices: orgMonitor && orgMonitorNoticesFor(settings.dataDir, env),
+    orgMonitorNotices: orgMonitor && orgMonitorNoticesFor({ ...settings, apiKey }, env),
     apiKey,
     orgId,
     userId,
@@ -168,8 +142,7 @@ export function loadSettings(env = process.env) {
   const mode = (
     pluginOpt(env, "MODE", "ARMORCODEX_MODE") || "enforce"
   ).toLowerCase();
-  const { backendEndpoint, iapEndpoint, proxyEndpoint } =
-    resolveEndpoints(env);
+  const { backendEndpoint, proxyEndpoint, csrgEndpoint } = resolveEndpoints(env);
 
   // Data directory: prefer plugin-injected storage, then
   // ARMORCODEX_DATA_DIR, then default ~/.codex/armorcodex.
@@ -210,8 +183,8 @@ export function loadSettings(env = process.env) {
     policyFile,
     runtimeFile,
     backendEndpoint,
-    iapEndpoint,
     proxyEndpoint,
+    csrgEndpoint,
 
     observabilityDisabled,
     usageSyncDisabled,
@@ -219,14 +192,11 @@ export function loadSettings(env = process.env) {
     observabilityProduct: "armorcodex",
 
     useSdkIntent: parseBoolean(env.ARMORCODEX_USE_SDK_INTENT, true),
-    intentEndpoint: env.ARMORCODEX_INTENT_URL?.trim() || "",
     validitySeconds: Math.min(parseInteger(env.ARMORCODEX_VALIDITY_SECONDS, 3600), 3600),
     timeoutMs,
     // One attempt per tool call is usually right — a hung backend shouldn't
     // stall Codex for timeout * retries. Users who really want retries can
     // opt in via ARMORCODEX_MAX_RETRIES.
-    maxRetries: parseInteger(env.ARMORCODEX_MAX_RETRIES, 1),
-    verifySsl: parseBoolean(env.ARMORCODEX_VERIFY_SSL, true),
     llmId: env.ARMORCODEX_LLM_ID?.trim() || "openai-codex",
     // Sent on dashboard telemetry (token usage) and in the intent plan metadata
     // so attribution works with a single generic API key (no per-product key).
@@ -285,7 +255,6 @@ function localOverrides(settings, env) {
     !settings.policyV2Enabled && "ARMORCODEX_POLICY_V2=false",
     !settings.mcpDenyByDefault && "ARMORCODEX_MCP_DENY_BY_DEFAULT=false",
     !settings.intentRequired && "ARMORCODEX_INTENT_REQUIRED=false",
-    !settings.verifySsl && "ARMORCODEX_VERIFY_SSL=false",
     backendVariable,
     env.ARMORCODEX_POLICY_FILE?.trim() && "ARMORCODEX_POLICY_FILE"
   ].filter(Boolean);

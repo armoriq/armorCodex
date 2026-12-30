@@ -3,22 +3,13 @@ import { closeSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deviceIdentity } from "./device.mjs";
-import { ensurePrivateDirSync, openPrivateSync, writePrivateFileSync } from "./fs-store.mjs";
+import { ensurePrivateDirSync, isAlive, openPrivateSync, writePrivateFileSync } from "./fs-store.mjs";
 import { codexRoots, isSessionId, liveDir, liveTranscript } from "./live-usage.mjs";
 import { anySessionAnswers, endSession, harnessProcess, registerSession } from "./usage-sessions.mjs";
 
 const LOG_MAX_BYTES = 1024 * 1024;
 const LIVE_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "usage-live.mjs");
 const WORKER_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "usage-worker.mjs");
-
-export function isAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
-}
 
 function lockHeld(lockPath) {
   try {
@@ -37,8 +28,8 @@ function logSize(logPath) {
   }
 }
 
-function spawnDetached(config, args) {
-  const logPath = path.join(config.dataDir, "usage-sync.log");
+export function spawnDetached(config, args, logName = "usage-sync.log") {
+  const logPath = path.join(config.dataDir, logName);
   const logFd = openPrivateSync(logPath, logSize(logPath) > LOG_MAX_BYTES ? "w" : "a");
   try {
     const child = spawn(process.execPath, args, {
@@ -47,7 +38,7 @@ function spawnDetached(config, args) {
       cwd: config.dataDir,
     });
     child.once("error", (err) => {
-      process.stderr.write(`[armorcodex] usage sync failed to start: ${err?.message ?? err}\n`);
+      process.stderr.write(`[armorcodex] ${path.basename(args[0])} failed to start: ${err?.message ?? err}\n`);
     });
     child.unref();
   } finally {

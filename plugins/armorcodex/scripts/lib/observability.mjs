@@ -7,10 +7,16 @@ import {
   renameIfExists,
 } from "./fs-store.mjs";
 import { readdir, unlink, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { CLIENT } from "./client-identity.mjs";
-import { sdkModule } from "./sdk.mjs";
+import { edgeFor } from "./edge.mjs";
+import { spawnDetached } from "./usage-sync-launch.mjs";
 
+const require = createRequire(import.meta.url);
+const SHIPPER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "obs-ship.mjs");
+const CLAIM = /^\d+-\d+$/;
 
 const STALE_TRACE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
@@ -35,8 +41,9 @@ function turnLogPath(config, sessionId) {
   return path.join(config.dataDir, `obs-turn.${sha256Hex(sessionId)}.ndjson`);
 }
 
-function shippingPath(config, sessionId) {
-  return `${turnLogPath(config, sessionId)}.shipping`;
+function shippingPath(config, sessionId, claim) {
+  if (!CLAIM.test(claim)) throw new Error(`not a turn claim: ${claim}`);
+  return path.join(config.dataDir, `obs-turn.${sha256Hex(sessionId)}.${claim}.ndjson`);
 }
 
 const SENSITIVE_ATTRIBUTE_KEYS = new Set([
@@ -243,21 +250,29 @@ function turnRoot(meta, spans) {
   return times.length ? { startTime: new Date(Math.min(...times)) } : undefined;
 }
 
-async function obsEndTurnAndShip(sessionId, config, transcriptPath) {
+export async function claimTurn(config, sessionId) {
   const stoppedAt = Date.now();
-  const livePath = turnLogPath(config, sessionId);
-  const claimedPath = shippingPath(config, sessionId);
+  const claim = `${process.pid}-${stoppedAt}`;
+  const claimed = await renameIfExists(turnLogPath(config, sessionId), shippingPath(config, sessionId, claim));
+  return claimed ? { sessionId, claim, stoppedAt } : null;
+}
 
-  // Rename before reading so a late append lands in a fresh file, never in the one being shipped.
-  const claimed = await renameIfExists(livePath, claimedPath);
-  if (!claimed) return;
+function proxyFor(config) {
+  try {
+    const edge = edgeFor(config, { inProcessHook: false });
+    if (edge.kind === "ready" && edge.endpoints.proxy) return edge.endpoints.proxy;
+  } catch {}
+  return config.proxyEndpoint || config.observabilityEndpoint;
+}
 
+export async function shipTurn(config, { sessionId, claim, stoppedAt, transcriptPath }) {
+  const claimedPath = shippingPath(config, sessionId, claim);
   const { meta, spans } = parseTurnLog(await readNdjsonLines(claimedPath));
 
-  const { ArmorIQTelemetryRuntime, OtelSession } = sdkModule("observability");
-  const { VERSION } = sdkModule("_version");
+  const { ArmorIQTelemetryRuntime, OtelSession, VERSION } = require("@armoriq/sdk");
   const runtime = new ArmorIQTelemetryRuntime({
     backendEndpoint: config.observabilityEndpoint,
+    proxyEndpoint: proxyFor(config),
     apiKey: config.apiKey,
     sdkVersion: typeof VERSION === "string" ? VERSION : "unknown",
     options: { serviceName: config.observabilityProduct || "armorcodex" },
@@ -269,7 +284,6 @@ async function obsEndTurnAndShip(sessionId, config, transcriptPath) {
     userId: config.userId || null,
     root: turnRoot(meta, spans),
   });
-  // A runtime without a lease records nothing, so wait for it (the SDK bounds the wait).
   await session.refreshPolicy();
   await session.beginRoot({ input: meta?.attributes?.input ?? null });
   let failure = null;
@@ -304,7 +318,7 @@ async function gcStaleTraceFiles(config) {
         await unlink(full).catch(() => {});
       }
     } catch {
-      // file vanished between readdir and stat — fine, ignore
+      // the file vanished between readdir and stat
     }
   }
 }
@@ -344,8 +358,6 @@ export async function observeHook(event, input, output, config) {
         );
         break;
       case "PostToolUse": {
-        // Codex has no PostToolUseFailure event; derive success/error from
-        // the hook payload itself.
         const hasError =
           typeof input.error === "string" && input.error.length > 0;
         const responseLooksError =
@@ -364,16 +376,16 @@ export async function observeHook(event, input, output, config) {
         );
         break;
       }
-      case "Stop":
-        await obsEndTurnAndShip(sessionId, config, input.transcript_path);
+      case "Stop": {
+        const turn = await claimTurn(config, sessionId);
+        if (turn) {
+          const transcript = typeof input.transcript_path === "string" ? input.transcript_path : "";
+          spawnDetached(config, [SHIPPER, sessionId, turn.claim, String(turn.stoppedAt), transcript], "obs-ship.log");
+        }
         break;
+      }
       default:
         break;
     }
   });
-}
-
-export async function __resetObsForTests() {
-  // No module-level state to reset (everything lives on disk per-session);
-  // kept for parity with armorClaude's test surface.
 }

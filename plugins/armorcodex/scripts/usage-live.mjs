@@ -2,7 +2,8 @@
 import { existsSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { prepareUsage } from "./lib/usage-context.mjs";
-import { codexRoots, liveTranscript, tryFileLock } from "./lib/live-usage.mjs";
+import { tryFileLock } from "./lib/fs-store.mjs";
+import { codexRoots, liveTranscript } from "./lib/live-usage.mjs";
 import {
   captureChanges,
   clearQueue,

@@ -90,16 +90,21 @@ Core environment variables:
 | `ARMORCODEX_MODE` | `enforce` | Signed out: `enforce` blocks failures, `monitor` logs only. Signed in, the [workspace mode](#workspace-mode) decides |
 | `ARMORIQ_ORG_MODE` | unset | `enforce` makes this machine block whatever the workspace mode says |
 | `ARMORCODEX_INTENT_REQUIRED` | `true` | Require a registered intent plan before Bash |
-| `ARMORCODEX_DATA_DIR` | `~/.codex/armorcodex` | Runtime, policy, and pending-plan storage |
+| `ARMORCODEX_DATA_DIR` | `~/.codex/armorcodex` | Runtime and policy storage |
 | `ARMORCODEX_VALIDITY_SECONDS` | `3600` | Intent token lifetime. Values above 3600 are capped at 3600, the most ArmorIQ issues |
 | `ARMORCODEX_DEBUG` | `false` | Debug logs on stderr |
 | `ARMORCODEX_AUDIT_ENABLED` | true when API key exists | Send audit logs |
 | `ARMORCODEX_OBSERVABILITY_DISABLED` | `false` | Stop sending execution traces; also stops the token usage sync. Same as the `disable_observability` plugin option |
 | `ARMORCODEX_USAGE_SYNC_DISABLED` | `false` | Stop the token usage sync and keep traces. Applies only while observability is on. Same as the `disable_usage_sync` plugin option |
+| `ARMORCODEX_BACKEND_ENDPOINT` | from `ARMORIQ_ENV` | Login backend. A known ArmorIQ backend brings its own proxy and IAP; any other backend gets neither unless you set them |
+| `ARMORCODEX_PROXY_ENDPOINT` | paired with the backend | ArmorIQ proxy. `ARMORIQ_PROXY_URL` is used when this is unset |
+| `ARMORCODEX_IAP_ENDPOINT` | paired with the backend | ArmorIQ IAP (CSRG) that mints intent tokens. `ARMORIQ_CSRG_URL` is used when this is unset |
+
+The bare `PROXY_ENDPOINT` and `IAP_ENDPOINT` names are no longer read, and setting one is an error. While either is set without `ARMORIQ_PROXY_URL` or `ARMORIQ_CSRG_URL`, signed-in ArmorCodex cannot reach ArmorIQ: in enforce mode it denies every tool call and rejects `register_intent_plan`, and in monitor mode it allows calls without ArmorIQ policy. Setting `ARMORCODEX_PROXY_ENDPOINT` or `ARMORCODEX_IAP_ENDPOINT` as well does not help. Each hook prints `[armorcodex] ArmorIQ settings rejected, so enforce mode blocks every tool call until this is fixed: IAP_ENDPOINT was renamed ARMORIQ_CSRG_URL ...` once on stderr. Unset the bare name, or rename it, to fix it.
 
 ### Workspace mode
 
-Signed in, ArmorCodex follows the mode your workspace picks under **Tool calls in the chat** on the Monitor page of ArmorIQ Tools. It reads the mode at session start, keeps it in `org-mode.json` in the data directory, and applies it from that session on. When ArmorIQ does not answer, the last mode it confirmed stays in force. Until ArmorIQ has confirmed a mode at least once, ArmorCodex runs as Block and says so in the session banner. If ArmorIQ rejects the stored key, Bash, apply_patch and MCP calls are blocked until you sign in again.
+Signed in, ArmorCodex follows the mode your workspace picks under **Tool calls in the chat** on the Monitor page of ArmorIQ Tools. It reads the mode at session start, keeps it in `org-mode.json` in the data directory, and applies it from that session on. When ArmorIQ does not answer, the last mode it confirmed stays in force. The saved mode belongs to the login that read it: after you sign in with another key or to another backend, ArmorCodex reads the mode again before it applies one. Until ArmorIQ has confirmed a mode for the current login, ArmorCodex runs as Block and says so in the session banner. If ArmorIQ rejects the stored key, Bash, apply_patch and MCP calls are blocked until you sign in again.
 
 | Mode | A call your policy or plan check would stop | What Codex shows |
 |---|---|---|
@@ -191,8 +196,12 @@ Natural-language commands still work for quick edits (applied immediately):
 
 ```bash
 cd plugins/armorcodex
+npm ci --ignore-scripts
+npm run lint
 npm test
 ```
+
+`npm run lint` is the network fence: scripts reach ArmorIQ only through `@armoriq/sdk/plugin`. `scripts/reach-ping.mjs` and `scripts/lib/update-check.mjs` are the only files allowed to call `fetch` (the install ping and the GitHub release check).
 
 ## Repository Structure
 

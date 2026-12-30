@@ -14,8 +14,8 @@ This document describes what ArmorCodex captures, how long ArmorIQ keeps it, and
 | Policy rules + version history | ArmorIQ backend (per org) | **Indefinite while account active**, 30 days after account deletion | Account deletion via `developers@armoriq.io` |
 | API keys | ArmorIQ backend (per user, per org) | Until revoked + 30 days | `armoriq keys revoke <id>` |
 | OAuth credentials (when applicable) | ArmorIQ backend | Until token revocation + 30 days | OAuth revoke flow |
-| Local audit WAL | Customer machine, `~/.codex/armorcodex/audit/` | Cleared on plugin uninstall or by user | `rm -rf ~/.codex/armorcodex/` |
-| Pending intent plan files | Customer machine, `~/.codex/armorcodex/pending-plan.json` | Replaced per prompt, removed on session end | n/a (ephemeral) |
+| Local audit queue | Customer machine, `~/.codex/armorcodex/audit/<login>/` | Cleared on plugin uninstall or by user | `rm -rf ~/.codex/armorcodex/` |
+| Revoke requests for tokens of an ended session or a previous login | Customer machine, `~/.codex/armorcodex/revoke-requests.jsonl` | Until sent to ArmorIQ | n/a (ephemeral) |
 | Account metadata (email, org membership) | ArmorIQ backend | While account active, 30 days after deletion | Account deletion request |
 | Anonymous daily install pings and signed out daily counts | ArmorIQ backend, separate from accounts | Indefinite | Turn off future pings with `ARMORIQ_USAGE_PING_DISABLED=1`, `DO_NOT_TRACK=1`, or `"usagePing": false` in `~/.armoriq/settings.json`; account deletion cannot locate these anonymous rows |
 
@@ -29,7 +29,7 @@ ArmorCodex never captures or transmits the following from a customer machine:
 - **Restricted data types** — PCI cardholder data, PHI, government IDs, biometric identifiers. The data classifier in `scripts/lib/policy.mjs` detects and refuses to forward payloads matching these classes.
 - **End-user prompts in full** — only the first line of the user's prompt is recorded (as plan context). Full prompts stay local.
 
-For the complete list of fields captured per audit row, see `plugins/armorcodex/scripts/lib/audit-wal.mjs:auditRowSchema`.
+For the complete list of fields captured per audit row, see `buildAuditRow` in `plugins/armorcodex/scripts/lib/engine.mjs`.
 
 ## Retention windows in detail
 

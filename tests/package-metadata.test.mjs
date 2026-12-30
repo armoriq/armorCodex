@@ -6,7 +6,7 @@ function readJson(relativePath) {
   return JSON.parse(readFileSync(new URL(relativePath, import.meta.url), "utf8"));
 }
 
-test("release metadata uses the registry production SDK 0.8.24 and one ArmorCodex version", () => {
+test("release metadata uses the registry SDK 1.1 and one ArmorCodex version", () => {
   const pkg = readJson("../plugins/armorcodex/package.json");
   const lock = readJson("../plugins/armorcodex/package-lock.json");
   const plugin = readJson("../plugins/armorcodex/.codex-plugin/plugin.json");
@@ -16,11 +16,14 @@ test("release metadata uses the registry production SDK 0.8.24 and one ArmorCode
 
   assert.equal(pkg.dependencies["@armoriq/sdk-dev"], undefined);
   assert.equal(lock.packages["node_modules/@armoriq/sdk-dev"], undefined);
-  assert.equal(pkg.dependencies["@armoriq/sdk"], "^0.8.24");
-  assert.equal(lock.packages[""].dependencies["@armoriq/sdk"], "^0.8.24");
-  assert.match(lockedSdk.version, /^0\.8\.\d+$/);
-  assert.ok(Number(lockedSdk.version.split(".")[2]) >= 24, lockedSdk.version);
-  assert.match(lockedSdk.resolved, /^https:\/\/registry\.npmjs\.org\//);
+  assert.deepEqual(
+    Object.keys(pkg.dependencies).filter((name) => name.startsWith("@armoriq/sdk")),
+    ["@armoriq/sdk"],
+  );
+  assert.equal(pkg.dependencies["@armoriq/sdk"], "^1.1.1");
+  assert.equal(lock.packages[""].dependencies["@armoriq/sdk"], "^1.1.1");
+  assert.match(lockedSdk.version, /^1\.(1\.([1-9]\d*)|([2-9]|\d{2,})\.\d+)$/);
+  assert.match(lockedSdk.resolved, /^https:\/\/registry\.npmjs\.org\/@armoriq\/sdk\//);
   assert.match(lockedSdk.integrity, /^sha512-/);
   assert.equal(lockedSdk.link, undefined);
   assert.equal(
@@ -63,7 +66,7 @@ test("every locked @armoriq package has the integrity the registry serves", asyn
   const locked = Object.entries(lock.packages).filter(([key]) => key.startsWith("node_modules/@armoriq/"));
   assert.notEqual(locked.length, 0);
   for (const [key, entry] of locked) {
-    const name = key.slice("node_modules/".length);
+    const name = entry.name ?? key.slice("node_modules/".length);
     const response = await fetch(`https://registry.npmjs.org/${name}/${entry.version}`, {
       signal: AbortSignal.timeout(15_000),
     });

@@ -3,44 +3,51 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { signIn } from "./helpers/login.mjs";
-import { toolCapability } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
+import { noteOutcome, postureOf, toolCapability } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
+import { revalidateBundle } from "../plugins/armorcodex/scripts/lib/v2-decision.mjs";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const HOOK_ROUTER = fileURLToPath(new URL("../plugins/armorcodex/scripts/hook-router.mjs", import.meta.url));
-const SERVER = fileURLToPath(new URL("../plugins/armorcodex/scripts/policy-mcp.mjs", import.meta.url));
-const SANDBOX = fileURLToPath(new URL("./helpers/mcp-sandbox.mjs", import.meta.url));
 const KEY = "ak_test_unreachable00000000000000000";
+const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
+  "@armoriq/sdk/plugin/testing"
+);
+const BUNDLE_ANSWERS = {
+  hang: { hang: true },
+  503: { status: 503 },
+  401: { status: 401, body: { code: "key_rejected" } },
+  "bare 401": { status: 401 },
+  "401 with a reason": { status: 401, body: { reason: "token expired" } },
+  outdated: { status: 403, body: { code: "client_outdated", update: "Run the ArmorCodex installer again." } },
+  ok: { status: 200, body: { orgId: "org-1", agents: [] } }
+};
 
-function startBackend(behavior) {
-  const state = { behavior, probes: 0, batches: [] };
+function startBackend() {
   const server = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (chunk) => (body += chunk));
-    req.on("end", () => {
-      if (req.url === "/iap/validate-key") state.probes += 1;
-      if (state.behavior === "hang") return;
-      if (state.behavior === "503") return res.writeHead(503).end("down");
-      if (state.behavior === "401") return res.writeHead(401).end("bad key");
-      if (req.url === "/iap/audit/batch") state.batches.push(JSON.parse(body).rows);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(req.url === "/iap/validate-key" ? { userId: "user-login" } : { written: 1, failures: [] }));
-    });
+    req.resume();
+    req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
   });
   return new Promise((resolve) =>
-    server.listen(0, "127.0.0.1", () => resolve({ server, state, url: `http://127.0.0.1:${server.address().port}` }))
+    server.listen(0, "127.0.0.1", () => resolve({ server, url: `http://127.0.0.1:${server.address().port}` }))
   );
 }
 
 async function setup(t, behavior) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-unreachable-"));
   const dataDir = path.join(home, "data");
-  const backend = await startBackend(behavior);
-  t.after(() => {
+  const backend = await startBackend();
+  const proxy = await startStandIn();
+  const state = { behavior };
+  proxy.answer("policyBundle", () => BUNDLE_ANSWERS[state.behavior]);
+  t.after(async () => {
     backend.server.closeAllConnections();
     backend.server.close();
+    await proxy.close();
     fs.rmSync(home, { recursive: true, force: true });
   });
   signIn(home, { backend: backend.url, apiKey: KEY });
@@ -51,11 +58,19 @@ async function setup(t, behavior) {
     TMPDIR: os.tmpdir(),
     ARMORCODEX_DATA_DIR: dataDir,
     BACKEND_ENDPOINT: backend.url,
-    IAP_ENDPOINT: backend.url,
-    PROXY_ENDPOINT: backend.url,
+    ARMORIQ_CSRG_URL: backend.url,
+    ARMORCODEX_PROXY_ENDPOINT: proxy.url,
     ARMORIQ_ORG_MODE: "enforce"
   };
-  return { home, dataDir, backend, env };
+  const bundleFetches = () => proxy.requests.filter((r) => r.route === "policyBundle").length;
+  const mcpConfig = (apiKey = KEY) => ({
+    dataDir,
+    apiKey,
+    backendEndpoint: backend.url,
+    proxyEndpoint: proxy.url,
+    policyAgentId: "armorcodex"
+  });
+  return { home, dataDir, backend, state, env, bundleFetches, mcpConfig };
 }
 
 async function hook(env, payload) {
@@ -64,22 +79,15 @@ async function hook(env, payload) {
   let stderr = "";
   child.stdout.on("data", (c) => (stdout += c));
   child.stderr.on("data", (c) => (stderr += c));
-  const started = Date.now();
   child.stdin.end(JSON.stringify({ session_id: "s-down", ...payload }));
   const code = await new Promise((resolve) => child.once("close", resolve));
   assert.equal(code, 0, stderr);
-  return { decision: stdout.trim() ? JSON.parse(stdout) : null, elapsed: Date.now() - started, stderr };
+  return { decision: stdout.trim() ? JSON.parse(stdout) : null, stderr };
 }
 
 const preTool = (env, tool_name, tool_input = {}) => hook(env, { hook_event_name: "PreToolUse", tool_name, tool_input });
 
-function walRows(dataDir) {
-  const file = path.join(dataDir, "audit", "current.jsonl");
-  if (!fs.existsSync(file)) return [];
-  return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-}
-
-const posture = (dataDir) => JSON.parse(fs.readFileSync(path.join(dataDir, "backend-posture.json"), "utf8"));
+const status = async (env) => (await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "/armor status" })).decision.reason;
 
 function assertUnreachableDeny({ decision }) {
   assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
@@ -96,19 +104,17 @@ test("tools map to the spec's capabilities", () => {
   assert.equal(toolCapability("update_plan"), "other");
 });
 
-test("a backend that does not answer within 2 seconds blocks Bash, then apply_patch from the cached verdict", async (t) => {
-  const { env, dataDir, backend } = await setup(t, "hang");
+test("a backend that does not answer within the hook budget blocks Bash, then apply_patch from the same failed fetch", async (t) => {
+  const { env, dataDir, bundleFetches } = await setup(t, "hang");
   const bash = await preTool(env, "Bash", { command: "ls" });
   assertUnreachableDeny(bash);
-  assert.ok(bash.elapsed >= 2000 && bash.elapsed < 5000, `elapsed ${bash.elapsed}`);
-  assert.equal(posture(dataDir).state, "unreachable");
+  assert.match(await status(env), /Backend: unreachable \(backend_unreachable\) since \d{4}-/);
 
   const patch = await preTool(env, "apply_patch", { input: "*** Begin Patch\n*** End Patch" });
   assertUnreachableDeny(patch);
-  assert.ok(patch.elapsed < 1500, `the second hook process reuses the verdict, elapsed ${patch.elapsed}`);
-  assert.equal(backend.state.probes, 1);
+  assert.equal(bundleFetches(), 1);
 
-  const rows = walRows(dataDir);
+  const rows = queuedRows(dataDir);
   assert.deepEqual(
     rows.map((row) => [row.tool, row.capability, row.status, row.error_message]),
     [
@@ -121,35 +127,108 @@ test("a backend that does not answer within 2 seconds blocks Bash, then apply_pa
 test("a 5xx blocks every MCP tool, read-only ones included", async (t) => {
   const { env, dataDir } = await setup(t, "503");
   assertUnreachableDeny(await preTool(env, "mcp__github__get_issue", { number: 1 }));
-  const [row] = walRows(dataDir);
+  const [row] = queuedRows(dataDir);
   assert.equal(row.capability, "mcp");
   assert.equal(row.error_message, "backend_unreachable");
 });
 
-test("the verdict expires after 30 seconds and the next hook probes again", async (t) => {
-  const { env, dataDir, backend } = await setup(t, "503");
-  await preTool(env, "Bash", { command: "ls" });
-  backend.state.behavior = "ok";
-  const file = path.join(dataDir, "backend-posture.json");
-  const saved = posture(dataDir);
-  assert.ok(saved.until - saved.at === 30_000);
-  fs.writeFileSync(file, JSON.stringify({ ...saved, until: Date.now() - 1 }));
+test("a revalidation by the policy MCP server that reaches ArmorIQ again lifts the block", async (t) => {
+  const { env, state, mcpConfig, bundleFetches } = await setup(t, "503");
+  assertUnreachableDeny(await preTool(env, "Bash", { command: "ls" }));
+  state.behavior = "ok";
+  await revalidateBundle(mcpConfig());
   const { decision } = await preTool(env, "Bash", { command: "ls" });
   assert.doesNotMatch(decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /backend_unreachable/);
-  assert.equal(posture(dataDir).state, "ok");
-  assert.equal(backend.state.probes, 2);
+  assert.match(await status(env), /Backend: no failed call recorded/);
+  assert.equal(bundleFetches(), 2);
 });
 
-test("a 401 blocks Bash and apply_patch with the login command and sends nothing", async (t) => {
-  const { env, dataDir, backend } = await setup(t, "401");
-  for (const [tool, input] of [["Bash", { command: "ls" }], ["apply_patch", { input: "*** Begin Patch\n*** End Patch" }]]) {
-    const { decision } = await preTool(env, tool, input);
-    assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny", tool);
-    assert.match(decision.hookSpecificOutput.permissionDecisionReason, /ArmorIQ rejected the stored key.*login --product armorcodex --backend /);
-  }
-  assert.equal(posture(dataDir).state, "signed_out");
-  assert.deepEqual(walRows(dataDir), [], "a rejected key sends and queues nothing");
-  assert.equal(backend.state.probes, 1);
+for (const answer of ["401", "bare 401", "401 with a reason"]) {
+  test(`a ${answer} blocks Bash and apply_patch with the login command and sends nothing, for that login only`, async (t) => {
+    const { env, home, backend, dataDir, state, bundleFetches, mcpConfig } = await setup(t, answer);
+    for (const [tool, input] of [["Bash", { command: "ls" }], ["apply_patch", { input: "*** Begin Patch\n*** End Patch" }]]) {
+      const { decision } = await preTool(env, tool, input);
+      assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny", tool);
+      assert.match(decision.hookSpecificOutput.permissionDecisionReason, /ArmorIQ rejected the stored key.*login --product armorcodex --backend /);
+    }
+    assert.deepEqual(queuedRows(dataDir), [], "a rejected key sends and queues nothing");
+    assert.equal(bundleFetches(), 1);
+
+    state.behavior = "ok";
+    signIn(home, { backend: backend.url, apiKey: `${KEY}2` });
+    const { decision } = await preTool(env, "Bash", { command: "ls" });
+    assert.doesNotMatch(decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+    assert.equal(bundleFetches(), 2);
+
+    signIn(home, { backend: backend.url, apiKey: KEY });
+    const again = await preTool(env, "Bash", { command: "ls" });
+    assert.match(again.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+    await revalidateBundle({ ...mcpConfig(), policyV2Enabled: false });
+    const lifted = await preTool(env, "Bash", { command: "ls" });
+    assert.doesNotMatch(lifted.decision?.hookSpecificOutput?.permissionDecisionReason ?? "", /rejected the stored key/);
+    assert.equal(bundleFetches(), 3);
+  });
+}
+
+test("with ARMORCODEX_POLICY_V2=false an outage lets Bash run but a rejected key blocks it", async (t) => {
+  const v2Off = async (behavior) => {
+    const { env } = await setup(t, behavior);
+    return preTool({ ...env, ARMORCODEX_POLICY_V2: "false", ARMORCODEX_INTENT_REQUIRED: "false" }, "Bash", { command: "ls" });
+  };
+  assert.equal((await v2Off("503")).decision, null);
+  const { decision } = await v2Off("401");
+  assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /\(key_rejected\).*login --product armorcodex/);
+});
+
+function datePosture(dataDir, at) {
+  const dir = path.join(dataDir, "posture");
+  for (const name of fs.readdirSync(dir)) fs.utimesSync(path.join(dir, name), at / 1000, at / 1000);
+}
+
+test("a slow call that finishes late does not replace a newer verdict", async (t) => {
+  const { mcpConfig } = await setup(t, "ok");
+  const config = mcpConfig();
+  const now = Date.now();
+  noteOutcome(config, { status: 401 }, now);
+  noteOutcome(config, { status: 503 }, now - 2000);
+  assert.equal(postureOf(config).kind, "key_rejected");
+  noteOutcome(config, { status: 503 }, now + 1);
+  assert.equal(postureOf(config).kind, "unreachable");
+
+  datePosture(config.dataDir, now + 365 * 86_400_000);
+  noteOutcome(config, { status: 200 }, now + 2);
+  assert.equal(postureOf(config).kind, "ok", "a verdict dated in the future does not hold off newer ones");
+});
+
+test("a rejected key is rechecked by a hook 30 seconds later and stays blocked until ArmorIQ accepts it", async (t) => {
+  const { env, dataDir, state, bundleFetches } = await setup(t, "401 with a reason");
+  const rejected = async () =>
+    (await preTool(env, "Bash", { command: "ls" })).decision?.hookSpecificOutput?.permissionDecisionReason ?? "";
+  assert.match(await rejected(), /rejected the stored key/);
+  state.behavior = "ok";
+  assert.match(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 1);
+
+  state.behavior = "503";
+  datePosture(dataDir, Date.now() - 31_000);
+  assert.match(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 2);
+  assert.match(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 2);
+
+  state.behavior = "ok";
+  datePosture(dataDir, Date.now() - 31_000);
+  assert.doesNotMatch(await rejected(), /rejected the stored key/);
+  assert.equal(bundleFetches(), 3);
+});
+
+test("a client ArmorIQ calls outdated blocks Bash with the update hint", async (t) => {
+  const { env } = await setup(t, "outdated");
+  const { decision } = await preTool(env, "Bash", { command: "ls" });
+  assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
+  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /\(client_outdated\).*Run the ArmorCodex installer again\./);
+  assert.match(await status(env), /Backend: this ArmorCodex is too old for ArmorIQ/);
 });
 
 test("a reachable backend keeps the plain session banner", async (t) => {
@@ -157,54 +236,4 @@ test("a reachable backend keeps the plain session banner", async (t) => {
   await preTool(env, "Bash", { command: "ls" });
   const { decision } = await hook(env, { hook_event_name: "SessionStart", source: "startup" });
   assert.match(decision.hookSpecificOutput.additionalContext, /^ArmorCodex active \(ENFORCING, intent=\w+\)$/);
-});
-
-test("rows blocked while unreachable stay queued, then upload once the backend is back", async (t) => {
-  const { env, dataDir, backend } = await setup(t, "503");
-  assertUnreachableDeny(await preTool(env, "Bash", { command: "ls" }));
-  const child = spawn(process.execPath, ["--import", SANDBOX, SERVER], { env, stdio: ["pipe", "pipe", "pipe"] });
-  let stderr = "";
-  child.stderr.on("data", (c) => (stderr += c));
-  const exited = new Promise((resolve) => child.on("exit", resolve));
-  t.after(() => child.kill("SIGKILL"));
-
-  await new Promise((resolve) => setTimeout(resolve, 5600));
-  assert.deepEqual(backend.state.batches, [], "nothing ships during the 30 second verdict");
-
-  backend.state.behavior = "ok";
-  const file = path.join(dataDir, "backend-posture.json");
-  fs.writeFileSync(file, JSON.stringify({ ...posture(dataDir), until: Date.now() - 1 }));
-  await new Promise((resolve) => setTimeout(resolve, 5600));
-  child.stdin.end();
-  await exited;
-
-  const shipped = backend.state.batches.flat();
-  assert.equal(shipped.length, 1, stderr);
-  assert.equal(shipped[0].capability, "shell");
-  assert.equal(shipped[0].status, "blocked");
-  assert.equal(shipped[0].error_message, "backend_unreachable");
-});
-
-test("a slow call that finishes late does not replace a newer verdict", async (t) => {
-  const { recordBackendOutcome, cachedPosture } = await import("../plugins/armorcodex/scripts/lib/backend-posture.mjs");
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-posture-race-"));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const config = { dataDir, apiKey: KEY, backendEndpoint: "https://backend.example" };
-  const now = Date.now();
-  await recordBackendOutcome(config, "ok", now);
-  await recordBackendOutcome(config, "unreachable", now - 2000);
-  assert.equal((await cachedPosture(config)).state, "ok");
-  await recordBackendOutcome(config, "unreachable", now + 1);
-  assert.equal((await cachedPosture(config)).state, "unreachable");
-});
-
-test("a saved verdict that claims to last past the posture window is ignored", async (t) => {
-  const { recordBackendOutcome, cachedPosture } = await import("../plugins/armorcodex/scripts/lib/backend-posture.mjs");
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "armorcodex-posture-until-"));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const config = { dataDir, apiKey: KEY, backendEndpoint: "https://backend.example" };
-  await recordBackendOutcome(config, "ok", Date.now());
-  const file = path.join(dataDir, "backend-posture.json");
-  fs.writeFileSync(file, JSON.stringify({ ...posture(dataDir), state: "signed_out", until: Date.now() + 365 * 86_400_000 }));
-  assert.equal(await cachedPosture(config), null);
 });

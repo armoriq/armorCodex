@@ -7,12 +7,14 @@ import { fileURLToPath } from "node:url";
 import {
   backend,
   closeBackend,
+  HANG,
   count,
   env,
   home,
   meta,
   model,
   rolloutPath,
+  refuse,
   run,
   sessionBatches,
   settled,
@@ -36,7 +38,6 @@ const at = (minute) => new Date(hourStart + minute * 60_000).toISOString();
 
 async function withBackend(loggedInAt, fn) {
   const b = await backend();
-  b.release();
   const h = home(b.url, loggedInAt);
   try {
     await fn(b, h);
@@ -60,12 +61,10 @@ const runWorker = async (h, b) => {
 };
 const failSecondBatch = (b) => {
   let seen = 0;
-  b.onBatch = (res) => {
-    if (++seen !== 2) return false;
+  b.onBatch = () => {
+    if (++seen !== 2) return null;
     b.onBatch = null;
-    res.writeHead(503, { "content-type": "application/json" });
-    res.end(JSON.stringify({ message: "busy" }));
-    return true;
+    return refuse(503, "busy");
   };
 };
 const reportsOf = (b, mode) => b.reports.filter((r) => r.mode === mode);
@@ -80,12 +79,7 @@ test("a session admits its usage from before the login only after a history uplo
     assert.deepEqual(sessionBatches(b, s.id).map(total), [20]);
 
     b.requestId = randomUUID();
-    b.onBatch = (res, body) => {
-      if (!body.runId) return false;
-      res.writeHead(503, { "content-type": "application/json" });
-      res.end(JSON.stringify({ message: "busy" }));
-      return true;
-    };
+    b.onBatch = (body) => (body.runId ? refuse(503, "busy") : null);
     await runWorker(h, b);
     appendFileSync(s.file, line(count(at(50), 35)));
     await stop(h, b.url, s.id, s.file);
@@ -183,12 +177,8 @@ test("a history run with one hour the backend refuses for good completes with th
   await withBackend(at(30), async (b, h) => {
     const kept = session(h, at(5), [count(at(10), 10)]);
     const refused = session(h, at(6), [count(at(12), 7)]);
-    b.onBatch = (res, body) => {
-      if (!body.snapshots.some((s) => s.sessionId === refused.id)) return false;
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ message: "entries are invalid" }));
-      return true;
-    };
+    b.onBatch = (body) =>
+      body.snapshots.some((s) => s.sessionId === refused.id) ? refuse(400, "entries are invalid") : null;
     b.requestId = randomUUID();
     await runWorker(h, b);
     const done = reportsOf(b, "history").at(-1);
@@ -272,11 +262,7 @@ test("turn latency leaves out turns from before the login and turns a fork copie
 test("a turn latency post the backend refuses is sent again on the next run", async () => {
   await withBackend(at(1), async (b, h) => {
     const s = session(h, at(2), [turnDone(at(3), 1_500)]);
-    b.onLatency = (res) => {
-      res.writeHead(503, { "content-type": "application/json" });
-      res.end(JSON.stringify({ message: "busy" }));
-      return true;
-    };
+    b.onLatency = () => refuse(503, "busy");
     const first = await runWorker(h, b);
     assert.match(first.stderr, /could not send the turn latency/);
     assert.equal(latencyOf(b, s.id).length, 0);
@@ -292,7 +278,7 @@ test("a hung latency endpoint stops the latency sync, after the usage runs are s
     const attempts = [];
     b.onLatency = () => {
       attempts.push(reportsOf(b, "discovery").map((r) => r.phase));
-      return true;
+      return HANG;
     };
     const result = await run(worker, env(h, b.url, { ARMORCODEX_TIMEOUT_MS: "300" }));
     assert.equal(result.code, 0, result.stderr);
@@ -417,12 +403,10 @@ test("a session-hour with more than 500 calls is sent across batches of at most 
 test("a refused batch retried one session-hour at a time sends each hour with only its own calls", async () => {
   await withBackend(at(1), async (b, h) => {
     const s = session(h, at(2), [usageRecord(at(3), "resp_a", 100, 1), usageRecord(at(65), "resp_b", 200, 2)]);
-    b.onBatch = (res, body) => {
-      if (body.snapshots.length < 2) return false;
+    b.onBatch = (body) => {
+      if (body.snapshots.length < 2) return null;
       b.onBatch = null;
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ message: "refused as a whole" }));
-      return true;
+      return refuse(400, "refused as a whole");
     };
     await runWorker(h, b);
     const singles = b.batches.filter((x) => x.snapshots.length === 1 && x.snapshots[0].sessionId === s.id);
@@ -437,13 +421,11 @@ test("a refused batch holding another hour's overflow calls is retried without l
   await withBackend(at(1), async (b, h) => {
     const busy = session(h, at(2), Array.from({ length: 620 }, (_, i) => usageRecord(at(3 + Math.floor(i / 40)), `busy_${i}`, 10, 1)));
     session(h, at(40), [usageRecord(at(70), "quiet_1", 10, 1)]);
-    b.onBatch = (res, body) => {
+    b.onBatch = (body) => {
       const claimed = new Set(body.snapshots.map((s) => s.sessionId));
-      if (!(body.calls ?? []).some((c) => !claimed.has(c.sessionId)) || !body.snapshots.length) return false;
+      if (!(body.calls ?? []).some((c) => !claimed.has(c.sessionId)) || !body.snapshots.length) return null;
       b.onBatch = null;
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ message: "refused as a whole" }));
-      return true;
+      return refuse(400, "refused as a whole");
     };
     await runWorker(h, b);
     const stored = [...(b.callKeys ?? [])].filter((k) => k.startsWith(`${busy.id}\u0000`));

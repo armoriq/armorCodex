@@ -1,18 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
-import { readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { ensurePrivateDir, PRIVATE_FILE_MODE, readJson, writeJson } from "./fs-store.mjs";
+import { plugin } from "./edge.mjs";
+import { readJson, withFileLock, writeJson } from "./fs-store.mjs";
 import { validHistory } from "./login-ownership.mjs";
-import { sdkModule } from "./sdk.mjs";
-import { isAlive } from "./usage-sync-launch.mjs";
 import { captureCodexSession, listSessions, rolloutOf } from "./rollout-session.mjs";
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const LOCK_WAIT_MS = 5_000;
-
 
 export const codexHome = () => process.env.CODEX_HOME?.trim() || path.join(homedir(), ".codex");
 
@@ -42,37 +37,6 @@ export function liveDir(dataDir, { backend, product, userId, deviceId }) {
     .digest("hex")
     .slice(0, 32);
   return path.join(dataDir, "usage-live", id);
-}
-
-export async function tryFileLock(lockPath) {
-  await ensurePrivateDir(path.dirname(lockPath));
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await writeFile(lockPath, String(process.pid), { flag: "wx", mode: PRIVATE_FILE_MODE });
-      return () => unlink(lockPath).catch(() => {});
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-      const owner = Number((await readFile(lockPath, "utf8").catch(() => "")).trim());
-      if (owner && isAlive(owner)) return null;
-      await unlink(lockPath).catch(() => {});
-    }
-  }
-  return null;
-}
-
-export async function withFileLock(lockPath, fn, waitMs = LOCK_WAIT_MS) {
-  const until = Date.now() + waitMs;
-  let release = await tryFileLock(lockPath);
-  while (!release) {
-    if (Date.now() > until) throw new Error(`${lockPath} is held by another process`);
-    await sleep(25);
-    release = await tryFileLock(lockPath);
-  }
-  try {
-    return await fn();
-  } finally {
-    await release();
-  }
 }
 
 export function allocateRevision(dir) {
@@ -157,7 +121,7 @@ const encoded = (value) => Buffer.byteLength(JSON.stringify(value));
 function parts(snapshot) {
   const { calls = [], ...sent } = snapshot;
   const session = { sessionId: sent.sessionId, repo: sent.repo, armored: sent.armored };
-  const { MAX_BATCH_ENTRIES, usageCallRecords } = sdkModule("usage_sync");
+  const { MAX_BATCH_ENTRIES, usageCallRecords } = plugin();
   const records = usageCallRecords(calls);
   const chunks = [];
   for (let i = 0; i < records.length; i += MAX_BATCH_ENTRIES) chunks.push(records.slice(i, i + MAX_BATCH_ENTRIES));
@@ -191,7 +155,7 @@ const partSize = (part) => ({
 });
 
 function fits(count, part, size) {
-  const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS } = sdkModule("usage_sync");
+  const { MAX_BATCH_BYTES, MAX_BATCH_ENTRIES, MAX_BATCH_SNAPSHOTS } = plugin();
   const newSession = part.records.length && !count.sessions.has(part.session.sessionId) ? 1 : 0;
   return (
     count.snapshots + size.snapshots <= MAX_BATCH_SNAPSHOTS &&

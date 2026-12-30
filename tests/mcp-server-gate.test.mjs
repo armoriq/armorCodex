@@ -1,13 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { handleArmorPolicyCommand } from "../plugins/armorcodex/scripts/lib/armor-policy-commands.mjs";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
 import { handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { withHome } from "./helpers/login.mjs";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
 async function hookConfig(env = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), "armorcodex-mcpgate-"));
@@ -16,7 +17,7 @@ async function hookConfig(env = {}) {
   const config = withHome(home, () =>
     loadConfig({ ARMORCODEX_DATA_DIR: dataDir, ARMORCODEX_MODE: "enforce", ARMORCODEX_INTENT_REQUIRED: "false", ...env })
   );
-  return { ...config, apiKey: "", useSdkIntent: false, intentEndpoint: "" };
+  return { ...config, apiKey: "", useSdkIntent: false };
 }
 
 const preToolUse = (config, toolName) =>
@@ -103,10 +104,7 @@ test("a blocked audit row redacts secrets in the backend's deny reason", async (
   await writeFile(config.runtimeFile, JSON.stringify({ sessions: { "sess-mcp": { planCheck } } }));
   const decision = await preToolUse(config, "Bash");
   assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
-  const rows = (await readFile(path.join(dataDir, "audit", "current.jsonl"), "utf8"))
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
+  const rows = queuedRows(dataDir);
   assert.equal(rows.length, 1);
   assert.match(rows[0].error_message, /token=<redacted>/);
   assert.doesNotMatch(rows[0].error_message, /sk_live_0123456789abcdef/);

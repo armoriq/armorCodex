@@ -51,20 +51,24 @@ const READ_ONLY = new Set([
 const STATE_NAMES = [
   "policy.json",
   "runtime.json",
-  "backend-posture.json",
-  "policy-bundle.json",
+  "keeper.lease",
+  "revoke-requests.jsonl",
+  "posture",
+  "bundles",
+  "bundle-refusals",
   "policy-pending.json",
   "policy-profiles.json",
   "policy-shadow.jsonl",
   "monitor.jsonl",
   "usage-sync.log",
+  "obs-ship.log",
   "policy-holds",
   "policy-decisions",
   "tool-starts",
   "usage-live",
   "credentials.json"
 ];
-const STATE_PATTERN = /^(pending-plan\..+\.json|obs-turn\..+\.ndjson)$/;
+const STATE_PATTERN = /^obs-turn\..+\.ndjson$/;
 const POLICY_ADMIN =
   /armor-policy-commands|handleArmorPolicyCommand|applyPolicyCommand|persistNextState|stageAndFormat|policy-pending/i;
 const INTERPRETERS = new Set([

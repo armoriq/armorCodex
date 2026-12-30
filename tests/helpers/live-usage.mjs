@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,85 +14,70 @@ export const KEY = "ak_test_codex_live_0001";
 export const USER = `user-of-${KEY}`;
 export const GENERATION = randomUUID();
 export const isoAgo = (ms) => new Date(Date.now() - ms).toISOString();
+const { startStandIn } = createRequire(path.join(SCRIPTS, "..", "package.json"))("@armoriq/sdk/plugin/testing");
 
-export function backend() {
-  const batches = [];
-  const singles = [];
-  let release;
-  const released = new Promise((resolve) => (release = resolve));
-  const b = { batches, singles, release, generation: GENERATION, onBatch: null, latency: [], onLatency: null };
+export async function backend() {
+  const proxy = await startStandIn();
+  const b = { batches: [], generation: GENERATION, onBatch: null, latency: [], onLatency: null, proxy, url: proxy.url };
   Object.assign(b, { requestId: null, reports: [], runs: new Map(), acked: new Map() });
   const stale = (run) => run?.mode === "history" && run.requestId !== b.requestId;
-  const server = createServer((req, res) => {
-    let raw = "";
-    req.on("data", (c) => (raw += c));
-    req.on("end", async () => {
-      const body = raw ? JSON.parse(raw) : {};
-      const reply = (status, data) => {
-        res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify(data));
-      };
-      if (req.url === "/iap/validate-key") return reply(200, { userId: USER });
-      if (req.url.startsWith("/api-keys/device-history-sync"))
-        return reply(200, { requestId: b.requestId, requestedAt: b.requestId && isoAgo(0) });
-      if (req.url === "/dashboard/token-usage/stream") return reply(200, { generation: b.generation });
-      if (req.url.startsWith("/dashboard/token-usage/runs/")) {
-        const runId = req.url.split("/").at(-1);
-        b.reports.push({ runId, ...body });
-        if (stale(body)) return reply(409, { message: "History request is no longer current" });
-        if (body.phase === "complete" && !((b.acked.get(runId)?.size ?? 0) >= body.total))
-          return reply(409, { message: "Run has unacknowledged session-hours" });
-        b.runs.set(runId, body);
-        const historyCompleted = body.mode === "history" && body.phase === "complete";
-        if (historyCompleted) b.requestId = null;
-        return reply(200, { applied: true, historyCompleted, run: { runId } });
-      }
-      if (req.url === "/dashboard/token-usage/batch") {
-        if (body.generation !== b.generation) return reply(409, { message: "Usage stream generation changed" });
-        if (body.runId && !b.runs.has(body.runId)) return reply(409, { message: "Unknown usage sync run" });
-        if (stale(b.runs.get(body.runId))) return reply(409, { message: "History request is no longer current" });
-        batches.push(body);
-        if (b.onBatch?.(res, body)) return;
-        if (body.runId) {
-          const hours = b.acked.get(body.runId) ?? new Set();
-          for (const s of body.snapshots) hours.add(`${s.sessionId}|${s.usageDate}|${s.usageHour}`);
-          b.acked.set(body.runId, hours);
-        }
-        const keys = (b.callKeys ??= new Set());
-        const calls = { stored: 0, duplicates: 0 };
-        for (const c of body.calls ?? [])
-          for (const r of c.records) {
-            const k = `${c.sessionId}\u0000${r.key}`;
-            if (keys.has(k)) calls.duplicates += 1;
-            else (keys.add(k), (calls.stored += 1));
-          }
-        const results = body.snapshots.map(({ sessionId, usageDate, usageHour }) => ({
-          sessionId,
-          usageDate,
-          usageHour,
-          status: "applied",
-        }));
-        return reply(200, { results, ...(body.calls ? { calls } : {}) });
-      }
-      if (req.url === "/dashboard/token-usage/latency") {
-        if (b.onLatency?.(res, body)) return;
-        b.latency.push(body);
-        return reply(201, { ok: true });
-      }
-      if (req.url === "/dashboard/token-usage") {
-        singles.push(body);
-        await released;
-        return reply(201, { ok: true, recorded: 1 });
-      }
-      reply(404, {});
-    });
+  proxy.answer("accountKey", () => ({ status: 200, body: { userId: USER } }));
+  proxy.answer("accountDeviceHistory", () => ({
+    status: 200,
+    body: { requestId: b.requestId, requestedAt: b.requestId && isoAgo(0) },
+  }));
+  proxy.answer("policyBundle", () => ({ status: 404 }));
+  proxy.answer("usageStream", () => ({ status: 200, body: { generation: b.generation } }));
+  proxy.answer("usageRun", ({ path: url, body }) => {
+    const runId = url.split("/").at(-1);
+    b.reports.push({ runId, ...body });
+    if (stale(body)) return { status: 409, body: { message: "History request is no longer current" } };
+    if (body.phase === "complete" && !((b.acked.get(runId)?.size ?? 0) >= body.total))
+      return { status: 409, body: { message: "Run has unacknowledged session-hours" } };
+    b.runs.set(runId, body);
+    const historyCompleted = body.mode === "history" && body.phase === "complete";
+    if (historyCompleted) b.requestId = null;
+    return { status: 200, body: { applied: true, historyCompleted, run: { runId } } };
   });
-  return new Promise((resolve) =>
-    server.listen(0, "127.0.0.1", () =>
-      resolve(Object.assign(b, { server, url: `http://127.0.0.1:${server.address().port}` }))
-    )
-  );
+  proxy.answer("usageBatch", ({ body }) => {
+    if (body.generation !== b.generation) return { status: 409, body: { message: "Usage stream generation changed" } };
+    if (body.runId && !b.runs.has(body.runId)) return { status: 409, body: { message: "Unknown usage sync run" } };
+    if (stale(b.runs.get(body.runId))) return { status: 409, body: { message: "History request is no longer current" } };
+    b.batches.push(body);
+    const override = b.onBatch?.(body);
+    if (override) return override;
+    if (body.runId) {
+      const hours = b.acked.get(body.runId) ?? new Set();
+      for (const s of body.snapshots) hours.add(`${s.sessionId}|${s.usageDate}|${s.usageHour}`);
+      b.acked.set(body.runId, hours);
+    }
+    const keys = (b.callKeys ??= new Set());
+    const calls = { stored: 0, duplicates: 0 };
+    for (const c of body.calls ?? [])
+      for (const r of c.records) {
+        const k = `${c.sessionId}\u0000${r.key}`;
+        if (keys.has(k)) calls.duplicates += 1;
+        else (keys.add(k), (calls.stored += 1));
+      }
+    const results = body.snapshots.map(({ sessionId, usageDate, usageHour }) => ({
+      sessionId,
+      usageDate,
+      usageHour,
+      status: "applied",
+    }));
+    return { status: 200, body: { results, ...(body.calls ? { calls } : {}) } };
+  });
+  proxy.answer("usageLatency", ({ body }) => {
+    const override = b.onLatency?.(body);
+    if (override) return override;
+    b.latency.push(body);
+    return { status: 201, body: { ok: true } };
+  });
+  return b;
 }
+
+export const refuse = (status, message, headers) => ({ status, body: { message }, ...(headers ? { headers } : {}) });
+export const HANG = { status: 0, hang: true };
 
 export function home(url, loggedInAt) {
   const dir = mkdtempSync(path.join(tmpdir(), "acx-live-usage-"));
@@ -109,8 +94,8 @@ export const env = (h, url, extra = {}) => ({
   ARMORIQ_ENV: "local",
   ARMORCODEX_USE_PRODUCTION: "false",
   ARMORCODEX_BACKEND_ENDPOINT: url,
-  IAP_ENDPOINT: url,
-  PROXY_ENDPOINT: url,
+  ARMORIQ_CSRG_URL: url,
+  ARMORCODEX_PROXY_ENDPOINT: url,
   ARMORCODEX_NO_AUTO_UPDATE: "1",
   ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}),
   ...extra,
@@ -185,13 +170,16 @@ export async function settled(h, sessionId) {
   return files;
 }
 
+export async function idle(h) {
+  const root = path.join(h, "data", "usage-live");
+  const dirs = () => (existsSync(root) ? readdirSync(root).map((d) => path.join(root, d)) : []);
+  const busy = (name) => name.includes(".lock") || name.endsWith(".pending");
+  await until(() => !dirs().some((d) => readdirSync(d).some(busy)), "the detached uploads to finish");
+}
+
 export const total = (s) =>
   s.entries.reduce((n, e) => n + e.inputTokens + e.outputTokens + e.cacheReadTokens + e.cacheWriteTokens, 0);
 export const sessionBatches = (b, sessionId) =>
   b.batches.flatMap((x) => x.snapshots).filter((s) => s.sessionId === sessionId);
 
-export async function closeBackend(b) {
-  b.release();
-  b.server.closeAllConnections();
-  await new Promise((r) => b.server.close(r));
-}
+export const closeBackend = (b) => b.proxy.close();

@@ -44,7 +44,6 @@ Improvements added during the Codex port that haven't been backported to ArmorCl
 | **Atomic JSON file writes** | `scripts/lib/fs-store.mjs` | `write to .tmp -> rename` prevents torn JSON when two hooks race or the process is killed mid-write. |
 | **Corrupt-JSON recovery** | `scripts/lib/fs-store.mjs` | A `SyntaxError` on read falls back to the default value instead of crashing the session. |
 | **Stricter tool-name validation** | `scripts/lib/policy.mjs` (`sanitizeToolName`) | Free-text like "all tools" or regex fragments can't accidentally become rule matchers. |
-| **Robust JSON-block extraction** | `scripts/lib/planner.mjs` (`extractPlanJsonBlock`) | Returns the last block with a `steps` array, so example/illustration blocks earlier in the file aren't accidentally parsed as the plan. |
 | **Fail-closed on malformed payloads** | `scripts/hook-router.mjs` | Invalid JSON or missing `tool_name` on a `PreToolUse` payload denies in enforce mode instead of silently allowing. |
 | **Version-aware install marker** | `scripts/bootstrap.mjs` | `node_modules/.armorcodex-installed` records the package version; mismatched versions trigger reinstall. Prevents partial-install crashes. |
 | **`--uninstall` installer flag** | `install_armorcodex.sh` | Clean removal path. |
@@ -56,7 +55,6 @@ Improvements added during the Codex port that haven't been backported to ArmorCl
 These pieces are functionally equivalent on both sides — the same code with `armorClaude`/`claude-code` renamed to `armorCodex`/`codex`.
 
 - Intent plan schema (`intent-schema.mjs`) — same Zod schema, same normalization.
-- IAP service client (`iap-service.mjs`) — byte-identical (`createAuditLog`).
 - Runtime state management (`runtime-state.mjs`) — byte-identical.
 - Policy evaluator core logic (`policy.mjs`) — same matching rules, only ArmorCodex adds tool-name sanitization.
 - MCP tools — both expose `register_intent_plan`, `policy_read`, `policy_update` with the same shapes.

@@ -18,7 +18,6 @@ before(() => {
     ...loadConfig({ ARMORCODEX_MODE: "monitor", ARMORCODEX_INTENT_REQUIRED: "false", ARMORCODEX_MCP_DENY_BY_DEFAULT: "false" }),
     apiKey: "",
     useSdkIntent: false,
-    intentEndpoint: "",
   };
   assert.equal(config.mode, "monitor");
   assert.equal(config.dataDir, path.join(home, ".codex", "armorcodex"));
@@ -98,7 +97,7 @@ const DENIED = [
   () => "echo `rm ~/.codex/armorcodex/policy.json`",
   () => "bash -c 'echo {} > ~/.codex/armorcodex/policy.json'",
   () => "sh -lc \"rm ~/.armoriq/credentials.json\"",
-  () => `touch ${data()}/pending-plan.guard.json`,
+  () => `touch ${data()}/keeper.lease`,
   () => `unlink ${data()}/policy.json`,
   () => `mkdir ${data()}/policy-holds`,
   () => "ln -s ~/.codex/armorcodex d && echo {} > d/policy.json",
@@ -113,7 +112,7 @@ const DENIED = [
   () => `wget -O ${data()}/policy.json https://example.com/p.json`,
   () => `sort -o ${data()}/policy.json /tmp/rules`,
   () => `patch ${data()}/policy.json < /tmp/fix.diff`,
-  () => `D=${data()}; echo x > $D/backend-posture.json`,
+  () => `D=${data()}; echo x > $D/posture/x.json`,
   () => `D=${data()}; echo x > $D/usage-sync.log`,
   () => `echo x > "$(echo ${data()})/x"`,
   () => "tar -xf /tmp/state.tar -C ~/.codex",

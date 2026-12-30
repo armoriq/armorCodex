@@ -2,10 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { handlePreToolUse, handleSessionStart } from "../plugins/armorcodex/scripts/lib/engine.mjs";
 import { localOnly } from "../plugins/armorcodex/scripts/lib/backend-posture.mjs";
+
+const { startStandIn } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
+  "@armoriq/sdk/plugin/testing"
+);
 
 process.env.ARMORCODEX_NO_AUTO_UPDATE = "1";
 process.env.ARMORIQ_ORG_MODE = "enforce";
@@ -17,10 +22,10 @@ const REJECTED =
 const MONITOR =
   "Monitor mode: the local policy still blocks; intent drift, org policy blocks and holds, and backend outages are allowed, not blocked";
 
-async function backend(t, status) {
+async function backend(t) {
   const server = http.createServer((req, res) => {
     req.resume();
-    req.on("end", () => res.writeHead(status, { "content-type": "application/json" }).end("{}"));
+    req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -36,7 +41,7 @@ async function configFor(t, overrides = {}) {
     dataDir,
     policyFile: path.join(dataDir, "policy.json"),
     runtimeFile: path.join(dataDir, "runtime.json"),
-    backendEndpoint: overrides.backendEndpoint ?? (await backend(t, 200)),
+    backendEndpoint: overrides.backendEndpoint ?? (await backend(t)),
     apiKey: "ak_test_banner",
     sanitize: {},
     ...overrides
@@ -66,20 +71,20 @@ test("a stored key the backend rejected says calls are blocked until you sign in
   );
 });
 
-test("a key the backend rejects at session start says calls are blocked until you sign in", async (t) => {
-  assert.match(
-    await banner(await configFor(t, { backendEndpoint: await backend(t, 401) })),
-    REJECTED
-  );
-});
-
 test("a backend that is down at session start is named, with what it blocks", async (t) => {
+  const standIn = await startStandIn();
+  t.after(() => standIn.close());
+  standIn.answer("policyBundle", () => ({ status: 503 }));
+  standIn.answer("profilesActive", () => ({ status: 503 }));
+  const down = { backendEndpoint: standIn.url, proxyEndpoint: standIn.url, policyAgentId: "armorcodex" };
+  const enforcing = await configFor(t, down);
+  await handlePreToolUse({ session_id: "s-banner", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "tu0" }, enforcing);
   assert.equal(
-    await banner(await configFor(t, { backendEndpoint: await backend(t, 503) })),
-    "ArmorCodex active (ENFORCING, intent=required). The ArmorIQ backend is not answering: every tool call except ArmorCodex's own tools is blocked until it answers."
+    await banner(enforcing),
+    "ArmorCodex active (ENFORCING, intent=required). The ArmorIQ backend is not answering: Bash, apply_patch and MCP calls are blocked once the cached org policy is over a minute old."
   );
   assert.equal(
-    await banner(await configFor(t, { mode: "monitor", backendEndpoint: await backend(t, 503) })),
+    await banner({ ...enforcing, mode: "monitor" }),
     `ArmorCodex active (MONITORING, intent=required). ${MONITOR}.`
   );
 });

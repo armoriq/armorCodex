@@ -2,15 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { handlePostToolUse, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
-import { requestIntent } from "../plugins/armorcodex/scripts/lib/intent.mjs";
-
-const { ArmorIQClient } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk"
-);
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
 const SESSION = "sess-plan-check";
 const PLAN = { steps: [{ action: "Bash" }, { action: "Read" }, { action: "webrun" }], metadata: { goal: "inspect" } };
@@ -25,7 +20,6 @@ async function setup({ mode = "enforce", planCheck }) {
     apiKey: "ak_test_plancheck00000000000000000000",
     auditEnabled: true,
     useSdkIntent: false,
-    intentEndpoint: "",
     intentRequired: true,
     llmId: "openai-codex",
     mcpName: "codex",
@@ -36,21 +30,9 @@ async function setup({ mode = "enforce", planCheck }) {
   };
   const expiresAt = Math.floor(Date.now() / 1000) + 600;
   const token = { planId: randomUUID(), expiresAt, plan: PLAN, planCheck };
-  await writeFile(
-    path.join(dataDir, `pending-plan.${SESSION}.json`),
-    JSON.stringify({ plan: PLAN, tokenRaw: JSON.stringify(token), allowedActions: [], expiresAt, planCheck })
-  );
+  const session = { plan: PLAN, intentTokenRaw: JSON.stringify(token), allowedActions: [], expiresAt, planCheck };
+  await writeFile(config.runtimeFile, JSON.stringify({ sessions: { [SESSION]: { ...session, updatedAt: expiresAt - 600 } } }));
   return config;
-}
-
-async function walRows(config) {
-  try {
-    const raw = await readFile(path.join(config.dataDir, "audit", "current.jsonl"), "utf8");
-    return raw.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
 }
 
 const preToolUse = (config, toolName, toolInput = {}) =>
@@ -71,7 +53,7 @@ test("enforce mode denies a tool the plan check lists, even when the check passe
   assert.equal(decisionOf(decision), "deny");
   assert.match(decision.hookSpecificOutput.permissionDecisionReason, /ArmorIQ plan check denied Bash \(block:no-shell\)/);
   assert.equal(decisionOf(await preToolUse(config, "webrun", { q: "x" })), "allow");
-  assert.deepEqual((await walRows(config)).map((row) => [row.status, row.tool]), [["blocked", "Bash"]]);
+  assert.deepEqual((queuedRows(config.dataDir)).map((row) => [row.status, row.tool]), [["blocked", "Bash"]]);
 });
 
 test("enforce mode denies a listed tool when the check did not validate", async () => {
@@ -97,7 +79,7 @@ test("monitor mode allows a listed tool, logs it, and its row records the plan c
   );
   t.mock.restoreAll();
   assert.match(stderr.join(""), /\[armorcodex\] monitor mode: ArmorIQ plan check denied Bash \(block:no-shell\); allowing it/);
-  assert.deepEqual(await walRows(config), []);
+  assert.deepEqual(queuedRows(config.dataDir), []);
   const logPath = path.join(config.dataDir, "monitor.jsonl");
   const [entry, ...rest] = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(rest, []);
@@ -112,7 +94,7 @@ test("monitor mode allows a listed tool, logs it, and its row records the plan c
     { hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "call_1", tool_response: "ok" },
     config
   );
-  const rows = await walRows(config);
+  const rows = queuedRows(config.dataDir);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "success");
   assert.deepEqual(rows[0].input.armoriq_policy, {
@@ -133,7 +115,7 @@ test("a monitor-mode call the plan check allows carries no unenforced verdict", 
     { hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "webrun", tool_input: { q: "x" }, tool_use_id: "call_2", tool_response: "ok" },
     config
   );
-  const [row] = await walRows(config);
+  const [row] = queuedRows(config.dataDir);
   assert.deepEqual(row.input.armoriq_policy, { source: "default" });
 });
 
@@ -143,54 +125,4 @@ test("ArmorCodex's own tools and the read-only tools stay allowed even when the 
   });
   assert.equal(decisionOf(await preToolUse(config, "mcp__armorcodex_policy__register_intent_plan")), "allow");
   assert.equal(decisionOf(await preToolUse(config, "Read", { path: "a" })), "allow");
-});
-
-test("requestIntent returns the token's plan check", async (t) => {
-  const planCheck = blocksBash(true);
-  t.mock.method(ArmorIQClient.prototype, "getIntentToken", async () => ({
-    planId: randomUUID(),
-    expiresAt: Math.floor(Date.now() / 1000) + 600,
-    plan: PLAN,
-    planCheck
-  }));
-  const result = await requestIntent(
-    {
-      apiKey: "ak_test_plancheck00000000000000000000",
-      useSdkIntent: true,
-      intentEndpoint: "",
-      userId: "user-login",
-      agentId: "codex",
-      contextId: "default",
-      llmId: "openai-codex",
-      iapEndpoint: "http://127.0.0.1:9",
-      proxyEndpoint: "http://127.0.0.1:9",
-      backendEndpoint: "http://127.0.0.1:9"
-    },
-    { plan: PLAN, session_id: SESSION, validitySeconds: 600 }
-  );
-  assert.deepEqual(result.planCheck, planCheck);
-});
-
-test("requestIntent signs an allow list CSRG accepts, not the local rule list", async (t) => {
-  const sent = [];
-  t.mock.method(ArmorIQClient.prototype, "getIntentToken", async (_capture, policy) => {
-    sent.push(policy);
-    return { planId: randomUUID(), expiresAt: Math.floor(Date.now() / 1000) + 600, plan: PLAN };
-  });
-  await requestIntent(
-    {
-      apiKey: "ak_test_plancheck00000000000000000000",
-      useSdkIntent: true,
-      intentEndpoint: "",
-      userId: "user-login",
-      agentId: "codex",
-      contextId: "default",
-      llmId: "openai-codex",
-      iapEndpoint: "http://127.0.0.1:9",
-      proxyEndpoint: "http://127.0.0.1:9",
-      backendEndpoint: "http://127.0.0.1:9"
-    },
-    { plan: PLAN, session_id: SESSION, validitySeconds: 600, policy: { rules: [] }, policy_hash: "abc" }
-  );
-  assert.deepEqual(sent, [{ allow: ["*"], deny: [], metadata: { source: "codex", policyHash: "abc" } }]);
 });

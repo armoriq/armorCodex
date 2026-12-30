@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { access, appendFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { closeSync, constants, createReadStream, openSync } from "node:fs";
+import { access, appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,11 +11,12 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 
 import { denyPermissionRequest } from "../plugins/armorcodex/scripts/lib/hook-output.mjs";
-import { observeHook } from "../plugins/armorcodex/scripts/lib/observability.mjs";
+import { claimTurn, observeHook, shipTurn } from "../plugins/armorcodex/scripts/lib/observability.mjs";
+import { ROUTER, env, home, run } from "./helpers/live-usage.mjs";
 
-const { OtelSession } = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url))(
-  "@armoriq/sdk",
-);
+const requireSdk = createRequire(new URL("../plugins/armorcodex/package.json", import.meta.url));
+const { OtelSession } = requireSdk("@armoriq/sdk");
+const { startStandIn } = requireSdk("@armoriq/sdk/plugin/testing");
 
 function protoFields(buf) {
   const fields = [];
@@ -46,7 +49,6 @@ function protoFields(buf) {
 
 const field = (buf, no) => protoFields(buf).filter((f) => f.no === no);
 
-// AnyValue: string_value(1), bool_value(2), int_value(3), double_value(4)
 function anyValue(buf) {
   const [f] = protoFields(buf);
   if (!f) return undefined;
@@ -57,7 +59,6 @@ function anyValue(buf) {
   return undefined;
 }
 
-// ExportTraceServiceRequest -> ResourceSpans(1) -> ScopeSpans(2) -> Span(2): name(5), attributes(9)
 function decodeSpans(body) {
   const spans = [];
   for (const resourceSpans of field(body, 1)) {
@@ -85,51 +86,42 @@ function decodeSpans(body) {
   return spans;
 }
 
-async function startIngestServer() {
+const lease = () => ({
+  status: 200,
+  body: {
+    captureMode: "enhanced",
+    revision: 1,
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    contentCaptureAllowed: true,
+    externalContentCaptureAllowed: true,
+  },
+});
+
+async function startIngestServer(t) {
+  const standIn = await startStandIn();
+  standIn.answer("telemetryLease", lease);
   const exports = [];
-  const clients = [];
-  const server = createServer(async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    clients.push(`${request.url} ${request.headers["x-armoriq-client"]}`);
-    if (request.url === "/observability/policy/lease") {
-      response.writeHead(200, { "content-type": "application/json" });
-      response.end(
-        JSON.stringify({
-          captureMode: "enhanced",
-          revision: 1,
-          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-          contentCaptureAllowed: true,
-          externalContentCaptureAllowed: true,
-        }),
-      );
-      return;
-    }
-    if (request.method === "POST" && request.url === "/v1/traces") {
-      const body = Buffer.concat(chunks);
-      exports.push({ raw: body.toString("latin1"), spans: decodeSpans(body) });
-    }
-    response.writeHead(200, { "content-type": "application/x-protobuf" });
-    response.end();
+  const request = http.request;
+  t.mock.method(http, "request", function (...args) {
+    const outbound = request.apply(this, args);
+    const end = outbound.end;
+    outbound.end = function (data, ...rest) {
+      if (Buffer.isBuffer(data) || data instanceof Uint8Array) {
+        const body = Buffer.from(data);
+        exports.push({ raw: body.toString("latin1"), spans: decodeSpans(body) });
+      }
+      return end.call(this, data, ...rest);
+    };
+    return outbound;
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  return {
-    endpoint: `http://127.0.0.1:${address.port}`,
-    exports,
-    clients,
-    close: async () => {
-      server.closeAllConnections();
-      server.close();
-      await once(server, "close");
-    },
-  };
+  return { endpoint: standIn.url, exports, standIn, close: () => standIn.close() };
 }
 
 function obsConfig(dataDir, endpoint) {
   return {
     observabilityEnabled: true,
+    backendEndpoint: endpoint,
+    proxyEndpoint: endpoint,
     observabilityEndpoint: endpoint,
     observabilityProduct: "armorcodex",
     apiKey: "ak_test_observability",
@@ -145,6 +137,11 @@ function obsConfig(dataDir, endpoint) {
   };
 }
 
+async function stop(config, sessionId, transcriptPath) {
+  const turn = await claimTurn(config, sessionId);
+  if (turn) await shipTurn(config, { ...turn, transcriptPath });
+}
+
 function usageRecord(timestamp, responseId, usage) {
   return { timestamp, type: "token_usage_record", payload: { response_id: responseId, usage } };
 }
@@ -152,7 +149,7 @@ function usageRecord(timestamp, responseId, usage) {
 test("Stop ships one generation span per model request of the turn, ending at the request's time", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-"));
   const rolloutPath = path.join(dataDir, "rollout.jsonl");
-  const ingest = await startIngestServer();
+  const ingest = await startIngestServer(t);
   t.after(async () => {
     await ingest.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -173,7 +170,7 @@ test("Stop ships one generation span per model request of the turn, ending at th
   await write(turn([usageRecord(iso(500), "resp_earlier", { input_tokens: 900, cached_input_tokens: 100, output_tokens: 9 })]));
   await observeHook("UserPromptSubmit", { session_id: sessionId, prompt: "First turn" }, null, config);
   t.mock.timers.setTime(base + 1_000);
-  await observeHook("Stop", { session_id: sessionId, transcript_path: rolloutPath }, null, config);
+  await stop(config, sessionId, rolloutPath);
 
   t.mock.timers.setTime(base + 2_000);
   await observeHook("UserPromptSubmit", { session_id: sessionId, prompt: "Second turn" }, null, config);
@@ -184,7 +181,7 @@ test("Stop ships one generation span per model request of the turn, ending at th
     )),
   );
   t.mock.timers.setTime(base + 10_000);
-  await observeHook("Stop", { session_id: sessionId, transcript_path: rolloutPath }, null, config);
+  await stop(config, sessionId, rolloutPath);
 
   const generations = ingest.exports.flatMap((e) => e.spans).filter((span) => span.name === "gen_ai.chat");
   assert.equal(generations.length, 7);
@@ -205,7 +202,7 @@ test("Stop ships one generation span per model request of the turn, ending at th
 test("Stop still ships the turn and logs the error when a model span fails", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-"));
   const rolloutPath = path.join(dataDir, "rollout.jsonl");
-  const ingest = await startIngestServer();
+  const ingest = await startIngestServer(t);
   t.after(async () => {
     await ingest.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -239,7 +236,7 @@ test("Stop still ships the turn and logs the error when a model span fails", asy
     { hookSpecificOutput: { permissionDecision: "allow" } },
     config,
   );
-  await observeHook("Stop", { session_id: sessionId, transcript_path: rolloutPath }, null, config);
+  await stop(config, sessionId, rolloutPath);
 
   const spans = ingest.exports.flatMap((e) => e.spans);
   assert.deepEqual(spans.map((span) => span.name).sort(), ["armoriq.agent.run", "armoriq.policy.evaluate"]);
@@ -250,7 +247,7 @@ test("Stop still ships the turn and logs the error when a model span fails", asy
 
 test("Stop replays each span at its hook's time, and a tool's policy span carries the tool's call id", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-"));
-  const ingest = await startIngestServer();
+  const ingest = await startIngestServer(t);
   t.after(async () => {
     await ingest.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -272,7 +269,7 @@ test("Stop replays each span at its hook's time, and a tool's policy span carrie
   at(7_000);
   await observeHook("PostToolUse", { ...bash, tool_response: { stdout: "a" } }, null, config);
   at(8_000);
-  await observeHook("Stop", { session_id: sessionId }, null, config);
+  await stop(config, sessionId);
 
   const spans = ingest.exports.flatMap((e) => e.spans);
   const byCall = (name, callId) =>
@@ -287,7 +284,7 @@ test("Stop replays each span at its hook's time, and a tool's policy span carrie
 
 test("PermissionRequest denial ships as a denied policy call without its free-text reason", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-"));
-  const ingest = await startIngestServer();
+  const ingest = await startIngestServer(t);
   t.after(async () => {
     await ingest.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -318,7 +315,7 @@ test("PermissionRequest denial ships as a denied policy call without its free-te
     denyPermissionRequest("Protected files cannot be removed"),
     config,
   );
-  await observeHook("Stop", { session_id: sessionId }, null, config);
+  await stop(config, sessionId);
 
   const spans = ingest.exports.flatMap((e) => e.spans);
   const policyCall = spans.find((span) => span.name === "armoriq.policy.evaluate");
@@ -333,7 +330,7 @@ test("PermissionRequest denial ships as a denied policy call without its free-te
 
 test("PostToolUse ships a tool span with its outcome under the session", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-"));
-  const ingest = await startIngestServer();
+  const ingest = await startIngestServer(t);
   t.after(async () => {
     await ingest.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -345,7 +342,7 @@ test("PostToolUse ships a tool span with its outcome under the session", async (
   await observeHook("UserPromptSubmit", { session_id: sessionId, prompt: "List" }, null, config);
   await observeHook("PostToolUse", { ...tool, tool_response: { stdout: "a" } }, null, config);
   await observeHook("PostToolUse", { ...tool, error: "exit 1" }, null, config);
-  await observeHook("Stop", { session_id: sessionId }, null, config);
+  await stop(config, sessionId);
 
   const tools = ingest.exports.flatMap((e) => e.spans).filter((s) => s.name === "armoriq.tool");
   assert.deepEqual(
@@ -359,7 +356,7 @@ test("PostToolUse ships a tool span with its outcome under the session", async (
 
 test("outbound observability payload redacts prompt and tool-input secrets", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-"));
-  const ingest = await startIngestServer();
+  const ingest = await startIngestServer(t);
   t.after(async () => {
     await ingest.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -392,7 +389,7 @@ test("outbound observability payload redacts prompt and tool-input secrets", asy
     { hookSpecificOutput: { permissionDecision: "allow" } },
     config,
   );
-  await observeHook("Stop", { session_id: sessionId }, null, config);
+  await stop(config, sessionId);
 
   const wireJson = ingest.exports.map((e) => e.raw).join("");
   assert.ok(wireJson.length > 0);
@@ -405,7 +402,7 @@ test("outbound observability payload redacts prompt and tool-input secrets", asy
 
 test("outbound observability payload redacts nested secret fields even when values are short and circular", async (t) => {
   const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-"));
-  const ingest = await startIngestServer();
+  const ingest = await startIngestServer(t);
   t.after(async () => {
     await ingest.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -437,7 +434,7 @@ test("outbound observability payload redacts nested secret fields even when valu
     { hookSpecificOutput: { permissionDecision: "allow" } },
     config,
   );
-  await observeHook("Stop", { session_id: sessionId }, null, config);
+  await stop(config, sessionId);
 
   config.sanitize.maxDepth = 12;
   const deepSessionId = randomUUID();
@@ -460,7 +457,7 @@ test("outbound observability payload redacts nested secret fields even when valu
     { hookSpecificOutput: { permissionDecision: "allow" } },
     config,
   );
-  await observeHook("Stop", { session_id: deepSessionId }, null, config);
+  await stop(config, deepSessionId);
 
   const wireJson = ingest.exports.map((e) => e.raw).join("");
   assert.ok(wireJson.length > 0);
@@ -497,24 +494,44 @@ test("session ids cannot escape the observability data directory", async (t) => 
   assert.match(names[0], /^obs-turn\.[a-f0-9]{64}\.ndjson$/);
 });
 
-test("the lease and the trace export carry ArmorCodex's X-ArmorIQ-Client header", async (t) => {
-  const dataDir = await mkdtemp(path.join(tmpdir(), "armorcodex-obs-client-"));
-  const rolloutPath = path.join(dataDir, "rollout.jsonl");
-  const ingest = await startIngestServer();
+test("a Stop hook hands the turn to a detached shipper that sends the lease and spans to the proxy as ArmorCodex", async (t) => {
+  const standIn = await startStandIn();
+  standIn.answer("telemetryLease", lease);
+  const shipped = new Promise((resolve) =>
+    standIn.answer("traces", (request) => {
+      resolve(request);
+      return { status: 200 };
+    }),
+  );
+  const h = home(standIn.url);
+  const shipperLog = path.join(h, "data", "obs-ship.log");
+  await mkdir(path.dirname(shipperLog), { recursive: true });
+  execFileSync("mkfifo", [shipperLog]);
+  const logWriter = openSync(shipperLog, constants.O_RDWR);
+  const logReader = createReadStream(null, { fd: openSync(shipperLog, "r"), encoding: "utf8" });
+  let shipperStderr = "";
+  logReader.on("data", (chunk) => (shipperStderr += chunk));
+  const shipperExited = once(logReader, "end").then(() => {
+    throw new Error(`the shipper exited without sending traces: ${shipperStderr}`);
+  });
   t.after(async () => {
-    await ingest.close();
-    await rm(dataDir, { recursive: true, force: true });
+    logReader.destroy();
+    await standIn.close();
+    await rm(h, { recursive: true, force: true });
   });
   const sessionId = randomUUID();
-  const config = obsConfig(dataDir, ingest.endpoint);
-  await appendFile(rolloutPath, `${JSON.stringify({ type: "event_msg", payload: { type: "task_started" } })}\n`, "utf8");
+  const environment = env(h, standIn.url, { ARMORCODEX_USAGE_SYNC_DISABLED: "1" });
+  const hook = (payload) => run(ROUTER, environment, JSON.stringify({ session_id: sessionId, ...payload }));
 
-  await observeHook("UserPromptSubmit", { session_id: sessionId, prompt: "Hello" }, null, config);
-  await observeHook("Stop", { session_id: sessionId, transcript_path: rolloutPath }, null, config);
+  assert.equal((await hook({ hook_event_name: "UserPromptSubmit", prompt: "Hello" })).code, 0);
+  assert.equal((await hook({ hook_event_name: "Stop" })).code, 0);
+  closeSync(logWriter);
+  await Promise.race([shipped, shipperExited]);
 
   const version = JSON.parse(await readFile(new URL("../plugins/armorcodex/package.json", import.meta.url), "utf8")).version;
-  assert.deepEqual([...new Set(ingest.clients)].sort(), [
-    `/observability/policy/lease armorcodex/${version}`,
-    `/v1/traces armorcodex/${version}`,
-  ]);
+  const telemetry = standIn.requests.filter((r) => r.route === "telemetryLease" || r.route === "traces");
+  assert.deepEqual(
+    [...new Set(telemetry.map((r) => `${r.route} ${r.headers["x-armoriq-client"]}`))].sort(),
+    [`telemetryLease armorcodex/${version}`, `traces armorcodex/${version}`],
+  );
 });

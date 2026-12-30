@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { handlePostToolUse, handlePostToolUseFailure, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { queuedRows } from "./helpers/audit-queue.mjs";
 
-const WAL_LINE_CAP = 4000;
+const QUEUE_LINE_CAP = 4000;
 const PLAN_ID = randomUUID();
 const SESSION = "sess-audit";
 const PLAN = { steps: [{ action: "Bash" }, { action: "Read" }], metadata: { goal: "inspect" } };
@@ -31,7 +32,6 @@ async function setup() {
     apiKey: "ak_test_auditrow0000000000000000000",
     auditEnabled: true,
     useSdkIntent: false,
-    intentEndpoint: "",
     intentRequired: true,
     llmId: "openai-codex",
     mcpName: "codex",
@@ -45,16 +45,6 @@ async function setup() {
     JSON.stringify({ sessions: { [SESSION]: { intentTokenRaw: JSON.stringify(sdkIntentToken()), plan: PLAN } } })
   );
   return config;
-}
-
-async function walRows(config) {
-  try {
-    const raw = await readFile(path.join(config.dataDir, "audit", "current.jsonl"), "utf8");
-    return raw.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  }
 }
 
 const post = (config, extra) =>
@@ -71,7 +61,7 @@ test("audit rows reference the plan by id and carry no token, so a 16 KB token s
     { hook_event_name: "PostToolUseFailure", session_id: SESSION, tool_name: "Read", tool_input: { file_path: "x" }, error: "missing" },
     config
   );
-  const rows = await walRows(config);
+  const rows = queuedRows(config.dataDir);
   assert.deepEqual(rows.map((row) => [row.tool, row.status, row.step_index]), [["Bash", "success", 0], ["Read", "failed", 1]]);
   for (const row of rows) {
     assert.equal(row.token, undefined);
@@ -80,7 +70,7 @@ test("audit rows reference the plan by id and carry no token, so a 16 KB token s
     assert.equal(row.user_id, "user-login");
     assert.equal(row.agent_id, "codex");
     assert.equal(row.client_id, "codex");
-    assert.ok(Buffer.byteLength(JSON.stringify(row)) <= WAL_LINE_CAP);
+    assert.ok(Buffer.byteLength(JSON.stringify(row)) <= QUEUE_LINE_CAP);
   }
 });
 
@@ -88,24 +78,25 @@ test("an oversized tool output is cut to fit and marked truncated", async () => 
   const config = await setup();
   const big = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`k${i}`, "x".repeat(1500)]));
   await post(config, { tool_response: big });
-  const [row] = await walRows(config);
+  const [row] = queuedRows(config.dataDir);
   assert.ok(row, "expected one audit row");
   assert.equal(row.output.truncated, true);
   assert.ok(row.output.originalBytes > 50_000);
-  assert.ok(Buffer.byteLength(JSON.stringify(row)) <= WAL_LINE_CAP);
+  assert.ok(Buffer.byteLength(JSON.stringify(row)) <= QUEUE_LINE_CAP);
 });
 
-test("duration_ms carries the time between PreToolUse and PostToolUse for the same call", async () => {
+test("duration_ms carries the time between PreToolUse and PostToolUse for the same call", async (t) => {
   const config = await setup();
   const toolUseId = "call_duration_1";
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   await handlePreToolUse(
     { hook_event_name: "PreToolUse", session_id: SESSION, tool_name: "Bash", tool_use_id: toolUseId, tool_input: { command: "ls" } },
     config
   );
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  t.mock.timers.tick(150);
   await post(config, { tool_use_id: toolUseId });
-  const [row] = await walRows(config);
-  assert.ok(row.duration_ms >= 140 && row.duration_ms < 5000, `duration_ms ${row.duration_ms}`);
+  const [row] = queuedRows(config.dataDir);
+  assert.equal(row.duration_ms, 150);
 });
 
 test("a row that cannot fit even after cutting is reported on stderr, not dropped silently", async () => {
@@ -121,6 +112,6 @@ test("a row that cannot fit even after cutting is reported on stderr, not droppe
   } finally {
     process.stderr.write = original;
   }
-  assert.deepEqual(await walRows(config), []);
+  assert.deepEqual(queuedRows(config.dataDir), []);
   assert.ok(written.some((line) => /audit row rejected/.test(line)), written.join(""));
 });

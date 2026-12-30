@@ -17,13 +17,19 @@ UserPromptSubmit
 
 register_intent_plan MCP tool
   -> validate canonical plan schema
-  -> optionally request ArmorIQ signed token
-  -> write pending-plan.json
+  -> record the plan and a keeper request in runtime.json
+  -> run a keeper tick at once
+
+policy MCP server, every 5 s
+  -> SDK keeper mints, refreshes or re-anchors the session's token
+  -> a 4xx refusal of the mint marks the session refused until a plan is registered
+  -> send the revokes SessionEnd queued for this login
 
 PreToolUse(Bash)
-  -> consume pending-plan.json
+  -> read the session's plan and token from runtime.json
   -> evaluate policy
-  -> verify local/signed intent
+  -> deny non-read calls when the token was refused, revoked, too large, or not issued or re-anchored within 60 s
+  -> verify local/signed intent (the registered plan while the token is pending)
   -> allow or deny command
 
 PermissionRequest(Bash)
@@ -31,6 +37,9 @@ PermissionRequest(Bash)
 
 PostToolUse(Bash)
   -> send best-effort audit log when ArmorIQ credentials exist
+
+SessionEnd
+  -> queue a revoke of the session's live token, tagged with its login
 ```
 
 ## Modules
@@ -43,7 +52,8 @@ PostToolUse(Bash)
 | `scripts/lib/intent-schema.mjs` | Shared intent plan schema |
 | `scripts/lib/intent.mjs` | Token parsing and plan matching |
 | `scripts/lib/policy.mjs` | Local rule parsing and policy evaluation |
-| `scripts/lib/iap-service.mjs` | ArmorIQ backend integration |
+| `scripts/lib/edge.mjs` | SDK plugin edge: audit queue append and backlog |
+| `scripts/lib/audit-drain.mjs` | Audit queue drain run by the policy MCP server |
 | `scripts/lib/runtime-state.mjs` | File-backed session state |
 
 ## Security Posture
