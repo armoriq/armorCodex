@@ -302,6 +302,12 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
     "echo $((1<<a)) # don't\nrm ~/.codex/hooks.json\necho 'b'\na",
     "cat <<$'E\\x4fF'\nit's\nEOF\nrm ~/.codex/hooks.json\necho 'b' 'c'\"'\"",
     "echo $(node scripts/armor-policy-commands.mjs)",
+    'node scripts/armor-"policy"-commands.mjs',
+    "node scripts/armor-policy\\-commands.mjs",
+    `echo $(node scripts/armor-'policy'-commands.mjs)`,
+    "rm ~/.codex/$'\\x{168}ooks.json'",
+    "cd ~/$'.codex\\0'x; rm hooks.json",
+    "cp /tmp/hooks.json ~/$'.codex\\0'x",
     'echo "`node scripts/armor-policy-commands.mjs`"',
     "echo a # don't\nnode scripts/armor-policy-commands.mjs\necho 'b'",
     "rm ~/.codex/hooks.json\necho 'never closed"
@@ -314,7 +320,7 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
 });
 
 test("path rules see the operands of joined lines, of lines after a comment and before an open quote", () => {
-  for (const command of ["cat /srv/no\\\ntes", "echo a # don't\ncat /srv/notes\necho 'b'", "cat /srv/notes\necho 'open"]) {
+  for (const command of ["cat /srv/no\\\ntes", "echo a # don't\ncat /srv/notes\necho 'b'", "cat /srv/notes\necho 'open", "cat $'/srv/notes\\0'x"]) {
     assert.ok(shellPathOperands(command).includes("/srv/notes"), command);
   }
 });

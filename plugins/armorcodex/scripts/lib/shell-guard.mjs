@@ -146,7 +146,7 @@ function plainQuotes(body) {
     /\\(?:x\{([\da-fA-F]+)\}?|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([^]))/g,
     (_, braced, hex, short, long, octal, char) => {
       if (char !== undefined) return ANSI[char] ?? char;
-      const code = octal ? parseInt(octal, 8) & 255 : parseInt(braced ?? hex ?? short ?? long, 16);
+      const code = octal ? parseInt(octal, 8) & 255 : parseInt(braced?.slice(-2) ?? hex ?? short ?? long, 16);
       return code <= 0x10ffff ? String.fromCodePoint(code) : "";
     }
   );
@@ -317,7 +317,7 @@ export function shellPathOperands(command) {
     const commandArgs = unwrap(argv).argv.slice(1).filter((word) => !word.startsWith("-"));
     return [...commandArgs, ...redirects].filter(Boolean);
   });
-  return [...new Set(found)];
+  return [...new Set(found.flatMap(endings))].filter(Boolean);
 }
 
 function unwrap(argv) {
@@ -356,6 +356,7 @@ function destinations(args) {
   const dest = targetDir ?? files.at(-1);
   if (!dest) return [];
   // Too long to open as written, but an expansion can come out short. Nobody types one, so it counts as a hit.
+  if (dest.includes("\0")) return [null];
   if (dest.length > PATH_MAX) return [SPECIAL.test(dest) ? null : dest];
   const sources = targetDir ? files : files.slice(0, -1);
   return [dest, ...sources.flatMap((s) => [path.join(dest, path.basename(s)), ...looseNames(dest, s)])];
@@ -604,7 +605,7 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
 function changeDir([, ...args], base) {
   const dir = args.find((a) => !/^-[LPe@]+$/.test(a));
   if (dir === undefined) return homedir();
-  return /^[-+]/.test(dir) ? null : resolveWord(endings(dir)[0], base);
+  return /^[-+]/.test(dir) ? null : resolveWord(dir, base);
 }
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
@@ -694,7 +695,11 @@ function writesOneOf(command, cwd, check, depth) {
   for (const { argv, redirects } of commands) {
     const { argv: cmd, stdin } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");
-    if (cmd[0] === "cd" || cmd[0] === "pushd") base = changeDir(cmd, base);
+    if (cmd[0] === "cd" || cmd[0] === "pushd") {
+      // Where this goes depends on the shell, and nobody types it.
+      if (cmd.some((word) => word.includes("\0"))) return true;
+      base = changeDir(cmd, base);
+    }
     // A shell can work in a folder this deep, but its paths cannot be resolved here.
     if (base?.length > PATH_MAX || charsRead > MAX_CHARS_READ) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
@@ -713,7 +718,7 @@ function writesOneOf(command, cwd, check, depth) {
 
 export function invokesPolicyAdmin(command) {
   charsRead = 0;
-  return POLICY_ADMIN.test(joined(command)) && readingsOf(command).some((text) => runsPolicyAdmin(text, 0));
+  return readingsOf(command).some((text) => runsPolicyAdmin(text, 0));
 }
 
 function runsPolicyAdmin(command, depth) {
@@ -721,11 +726,11 @@ function runsPolicyAdmin(command, depth) {
   if (charsRead > MAX_CHARS_READ) return true;
   const tokens = lex(command);
   if (!tokens) return POLICY_ADMIN.test(command);
-  if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;
+  const named = wordsOf(tokens).some((w) => POLICY_ADMIN.test(w));
   return simpleCommands(tokens).some(({ argv, redirects }) => {
     const { argv: cmd } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");
-    if (INTERPRETERS.has(name) || POLICY_ADMIN.test(name)) return true;
+    if (named && (INTERPRETERS.has(name) || POLICY_ADMIN.test(name))) return true;
     if (depth >= MAX_DEPTH) return false;
     return innerCommands(cmd, redirects).some((inner) => readingsOf(inner).some((text) => runsPolicyAdmin(text, depth + 1)));
   });
