@@ -515,7 +515,7 @@ function commandTargets([name, ...args]) {
   }
   if ((command === "chmod" || command === "chown") && args.some((a) => RECURSIVE.test(a)))
     return whole(operands(args).files);
-  if (command === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:rec|arc)/.test(a))) {
+  if (command === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:rec|ar)/.test(a))) {
     // With -T, or a source such as `dir/.`, the files go straight into the destination.
     const merges = args.some((a) => /^-[a-zA-Z]*T|^--no-t|\/\.{0,2}$/.test(a));
     const [dest, ...inside] = destinations(args);
@@ -536,17 +536,20 @@ const expandHomeAll = (text) =>
 
 const MAX_NAMES = 5000;
 
-/** The names in a folder and below, up to a limit. */
+/** The names in a folder and below, or null when they are too many or cannot be read. */
 function namesInside(folder) {
   const names = [];
   const folders = [folder];
-  while (folders.length && names.length < MAX_NAMES) {
+  while (folders.length) {
+    if (names.length > MAX_NAMES) return null;
     try {
       for (const entry of readdirSync(folders[0], { withFileTypes: true })) {
         names.push(entry.name);
         if (entry.isDirectory()) folders.push(path.join(folders[0], entry.name));
       }
-    } catch {}
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return null;
+    }
     folders.shift();
   }
   return names;
@@ -829,7 +832,11 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const resolvedProtected = everyPath.map((p) => realPath(path.resolve(p)));
   const basenames = stateNames(protectedPaths);
   // The names find can meet: each protected path, the folders above it and what is inside.
-  const metNames = () => [...new Set([...basenames.all, ...resolvedProtected.flatMap((p) => [...p.split("/"), ...namesInside(p)])])].filter(Boolean);
+  const metNames = () => {
+    const inside = resolvedProtected.map(namesInside);
+    if (inside.includes(null)) return null;
+    return [...new Set([...basenames.all, ...inside.flat(), ...resolvedProtected.flatMap((p) => p.split("/"))])].filter(Boolean);
+  };
   const mentions = (word) => basenames.has(path.basename(word));
   const home = realPath(homedir());
   const literals = [...new Set([...resolvedProtected, ...everyPath.map((p) => path.resolve(p))])];
@@ -886,10 +893,13 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const findsProtected = (args, bases) => {
     const acts = args.some((arg) => arg === "-delete" || /^-(?:exec|ok)(?:dir)?$/.test(arg));
     if (!acts) return false;
+    if (args.some((arg) => /^-files0-from/.test(arg))) return true;
     const starts = [];
     let at = 0;
     for (; at < args.length && !/^[(!]/.test(args[at]); at++) {
-      if (args[at] === "-f") starts.push(args[++at]);
+      // BSD find takes a start folder with -f, also joined to it or behind other letters.
+      const [, joinedStart] = /^-[HLPEXdsx]*f(?!ollow$|stype$|alse$|print0?$|printf$|ls$|lags$)(.*)$/s.exec(args[at]) ?? [];
+      if (joinedStart !== undefined) starts.push(joinedStart || (args[++at] ?? "."));
       else if (args[at] === "-D") at++;
       else if (!args[at].startsWith("-")) starts.push(args[at]);
       else if (!/^-(?:[HLPEXdsx]+|O\d*|-)$/.test(args[at])) break;
@@ -900,7 +910,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     const patterns = values.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
     const met = metNames();
-    return patterns.every((parts) => met.some((name) => segmentMatches(parts, name.toLowerCase())));
+    return patterns.every((parts) => !met || met.some((name) => segmentMatches(parts, name.toLowerCase())));
   };
   const check = { namesLiterally, fragments, mentions, names, hits, findsProtected, foldersLike };
   return readingsOf(command).some((text) => writesOneOf(text, [cwd], check, depth));

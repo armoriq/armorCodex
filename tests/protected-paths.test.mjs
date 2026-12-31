@@ -385,6 +385,11 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "find ~ -name 'hook[[:alpha:]].json' -delete",
     "find -O3 ~ -name hooks.json -delete",
     "find -f ~ -- -name hooks.json -delete",
+    `find -f${home} -- -name hooks.json -delete`,
+    "find -xf ~ -- -name hooks.json -delete",
+    "find -files0-from list -delete",
+    "find -f -delete -f; rm ~/.codex/hooks.json",
+    "cp --ar /tmp/.codex ~",
     "cp -R --no-targ /tmp/x ~/.codex",
     "cp --recurs /tmp/.codex ~",
     `true |& cd /tmp && rm ${target}`,
@@ -409,6 +414,13 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
   ]) {
     assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "allow", command);
   }
+});
+
+test("an error in the check blocks the call, also in Monitor", async (t) => {
+  t.mock.method(path, "basename", () => {
+    throw new Error("broken");
+  });
+  assert.equal(await decision("ls -la"), "deny");
 });
 
 test("path rules see the operands of joined lines, of lines after a comment and before an open quote", () => {

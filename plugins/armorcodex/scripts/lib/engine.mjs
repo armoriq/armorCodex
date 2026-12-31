@@ -167,7 +167,16 @@ function commandTooLongReason(toolName, toolInput) {
   return `ArmorCodex: this command is longer than ${MAX_COMMAND_CHARS} characters, so it cannot be checked. Write the content to a file with apply_patch, then run a short command on it.`;
 }
 
+/** An error in the check blocks the call in every mode, because Monitor lets a call run after an internal error. */
 function protectedWriteReason(norm, toolInput, cwd, config) {
+  try {
+    return findProtectedWrite(norm, toolInput, cwd, config);
+  } catch {
+    return "ArmorCodex: this call could not be checked for changes to ArmorCodex's own files. Write it in a simpler way.";
+  }
+}
+
+function findProtectedWrite(norm, toolInput, cwd, config) {
   const protectedPaths = [
     config.dataDir,
     config.policyFile,
