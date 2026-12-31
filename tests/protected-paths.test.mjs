@@ -674,6 +674,7 @@ test("a variable target is not taken as a protected file when cwd is the home di
     'function clean { ls "$(echo .codex)"; rm "$1"; }; clean dist',
     'git commit -m "mention .codex"; rm -rf "$1"',
     'set -euo pipefail; ls .codex; rm -rf "$1"',
+    'set -e\nset -o pipefail\nls .codex\nrm -rf "$1"',
     'rm $(grep -l "/*" a.c)'
   ]) {
     assert.equal(await toolDecision("Bash", { command }, home), "allow", command);
@@ -748,7 +749,7 @@ test("a check stays within its limits of time and memory", () => {
       steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), long("rm $x ", "x=(", 600_000),
       Array.from({ length: 4600 }, (_, i) => "x=.codex/" + i).join(" ") + "; tee \${a" + "$x".repeat(32_000) + "}",
       Array.from({ length: 2300 }, (_, i) => "x=.codex/" + i).join(" ") + Array.from({ length: 4000 }, (_, i) => " v" + i + "=$x").join("") + "; tee " + Array.from({ length: 4000 }, (_, i) => "$v" + i).join(" "),
-      long("tee $f; ", "a[;", 450_000), long('tee $f; echo "', "\${a=", 600_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
+      long("tee $f; ", "a[;", 450_000), long("tee $f; ", "set -o ", 450_000), long("tee $f; ", "set -e -", 450_000), long('tee $f; echo "', "\${a=", 600_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
     ];
     const answers = commands.map((command) => answer(() => writesProtectedPath(command, "/work", [kept])));
     for (const command of commands) answer(() => shellPathOperands(command));

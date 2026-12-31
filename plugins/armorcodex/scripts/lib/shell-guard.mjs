@@ -1026,7 +1026,8 @@ const REFERENCE = /\$\{?(\w+|[@*])/g;
 // These fill a variable from input, so any word of the command can end up in it.
 const READS_INPUT = /\b(?:read|mapfile|readarray|getopts|select|printf\s+-v)\b/;
 const IS_ARGUMENT = /^(?:\d+|[@*])$/;
-const SETS_ARGUMENTS = /\bset\s+(?:[-+]\w*o\s+\w+\s+|[-+]\w*[^\Wo]\s+)*(?:--\s|[^-+\s;&|])/;
+// No option or value is named `set`, so the options end there and a long run of them is read once.
+const SETS_ARGUMENTS = /\bset[ \t]+(?:[-+](?!set\b)\w*o[ \t]+(?!set\b)\w+[ \t]+|[-+](?!set\b)\w*[^\Wo][ \t]+)*(?:--[ \t]|[^-+\s;&|])/;
 const DEFINED = /(?<![^\s;&|(){}])(?:function\s+([^\s;&|(){}<>'"`$]+)(?:\s*\(\s*\))?|([^\s;&|(){}<>'"`$]+)\s*\(\s*\))/g;
 const HAS_GLOB = /[*?[]/;
 const OPENS_COMMENT = /^\/\*+$/;
