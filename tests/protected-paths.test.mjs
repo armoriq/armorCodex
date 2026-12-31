@@ -343,12 +343,14 @@ test("a command inside another one is read at every level", async () => {
     "echo `bash -c 'rm -rf ..'`",
     `echo "$(eval "(rm -rf ..)")"`,
     `echo "$(case x in x) rm -rf ..;; esac)"`,
+    `${"a=$(case x in y) echo 1;; esac)\n".repeat(12)}b=$(case x in x) rm -rf ..;; esac)`,
     "echo `echo \\`rm -rf ..\\``",
     `cd ~/.codex; echo "$(eval "(rm -rf h*)")"`,
     nest("rm -rf ..", 5),
     nest("echo a", 12),
     "cat <(cp a ~/{.codex,x}/hooks.json)",
     "find ~ -delete ``",
+    'cd ~/.codex; echo "$(cat <(tee $f))"',
     "find ~ -del${x}ete",
     'echo "$(cat <(node scripts/armor-policy-commands.mjs))"'
   ]) {
@@ -358,6 +360,7 @@ test("a command inside another one is read at every level", async () => {
     `V="$(jq -r ".a" x.json)"; echo "it's $V" > notes.txt`,
     `git commit -m "$(cat <<'E'\nit's "done"\nE\n)"`,
     nest("git log -1 --format='%H'", 4),
+    "a=$(grep -c case a.txt); ".repeat(12),
     'find . -name "$X" -print'
   ]) {
     assert.equal(await decision(command, projectDir), "allow", command);
@@ -660,13 +663,16 @@ test("a variable target is not taken as a protected file when cwd is the home di
     'mv "$f" "$f.bak"',
     'for f in *; do rm -r "$f"; done',
     "x=node_modules; rm -rf $x",
-    'ls ~/.codex; echo hi > "$out/log.txt"'
+    'ls ~/.codex; echo hi > "$out/log.txt"',
+    'grep -E ".*" a.txt; rm -f "$tmpfile"',
+    'git commit -m "docs: mention .codex folder" && rm "$tmpfile"',
+    'ls ~/.*; rm -rf "$tmpfile"'
   ]) {
     assert.equal(await toolDecision("Bash", { command }, home), "allow", command);
   }
 });
 
-test("a variable is read as the words of the command it can hold", async () => {
+test("a variable is read as what the command puts in it", async () => {
   for (const command of [
     "x=.codex; rm -rf $x",
     'x=.co"d"ex; mv ${x} old',
@@ -683,7 +689,13 @@ test("a variable is read as the words of the command it can hold", async () => {
   for (const command of ["x=.codex; rm -rf ~/$x", 'x="$HOME/.codex"; rm -rf "$x"', "pushd; rm -rf .codex"]) {
     assert.equal(await decision(command, projectDir), "deny", command);
   }
-  assert.equal(await decision("x=dist; rm -rf ~/project/$x", projectDir), "allow");
+  for (const command of [
+    "x=dist; rm -rf ~/project/$x",
+    'git commit -m "strip /* comments */" && rm "$tmpfile"',
+    'cat > a.css <<EOF\n/* header */\nEOF\nmv "$tmpfile" a.css'
+  ]) {
+    assert.equal(await decision(command, projectDir), "allow", command);
+  }
 });
 
 test("a check stays within its limits of time and memory", () => {
@@ -703,7 +715,7 @@ test("a check stays within its limits of time and memory", () => {
     const range = "echo {100000000000000000..100000000000000016}";
     const commands = [
       range, "rm " + kept + "; " + range, long("echo", " ") + '"', long("cat ", "<("), long("rm ", "["), long("find . ", "\${", 300_000), long("cd ", "-L "),
-      steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
+      steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
     ];
     const answers = commands.map((command) => answer(() => writesProtectedPath(command, "/work", [kept])));
     for (const command of commands) answer(() => shellPathOperands(command));

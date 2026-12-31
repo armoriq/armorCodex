@@ -143,6 +143,7 @@ const ANSI = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\
 
 const untilNul = (text) => (text.includes("\0") ? text.slice(0, text.indexOf("\0") + 1) : text);
 
+/** The text of $'...', which reads escapes, in plain single quotes. */
 function plainQuotes(body) {
   const text = body.replace(
     /\\(?:c([^])|x\{([\da-fA-F]*)\}?|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([^]))/g,
@@ -268,8 +269,8 @@ const OPENERS = {
 const NESTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|\$[({]|[`"'()}]|[^\\$`"'()}]+|[^]/y;
 
 /**
- * Reads quotes and expansions as levels, as a shell does. Gives where each outermost substitution
- * starts and ends, and the command with the quotes of an expansion inside double quotes blanked, so
+ * Reads quotes and expansions as levels, as a shell does. Gives the text of each outermost
+ * substitution, the rest after one that may go on, and the command with the quotes of an expansion inside double quotes blanked, so
  * that the double quotes end where the shell ends them.
  */
 function readNesting(command) {
@@ -277,7 +278,8 @@ function readNesting(command) {
   const open = [];
   let text = "";
   let start = -1;
-  let keptRest = false;
+  let rest = null;
+  let openSubstitutions = 0;
   const isSubstitution = (level) => level === "$(" || level === "`";
   let at = 0;
   spend(command.length);
@@ -300,31 +302,24 @@ function readNesting(command) {
       piece = command.slice(from, at);
     } else if (piece === CLOSERS[level]) {
       open.pop();
-      if (isSubstitution(level) && !open.some(isSubstitution)) {
-        inner.push([start, from]);
+      if (isSubstitution(level) && --openSubstitutions === 0) {
+        inner.push(command.slice(start, from));
         // A ) in a `case` ends a pattern, not the substitution. Any later rest is inside the first one.
-        if (!keptRest && /\bcase\b/.test(command.slice(start, from))) {
-          inner.push([start, command.length]);
-          keptRest = true;
-        }
+        if (rest === null && /\bcase\b/.test(inner.at(-1))) rest = command.slice(start);
         start = -1;
       }
     } else if (OPENERS[level].test(piece)) {
-      if (isSubstitution(piece) && start === -1) start = at;
+      if (isSubstitution(piece) && openSubstitutions++ === 0) start = at;
       open.push(piece);
     }
     text += open[0] === '"' && depth > 1 && open.length > 1 ? blankQuotes(piece) : piece;
   }
-  if (start !== -1) inner.push([start, command.length]);
-  return { text: text + command.slice(text.length), inner };
+  if (start !== -1) inner.push(command.slice(start));
+  return { text: text + command.slice(text.length), inner, rest };
 }
 
-/** Each outermost substitution as it is written, and with the escapes that backticks and quotes take off. */
-const substitutions = (command) =>
-  readNesting(command).inner.flatMap(([start, end]) => {
-    const body = command.slice(start, end);
-    return body.includes("\\") ? [body, body.replace(/\\([$`"\\])/g, "$1")] : [body];
-  });
+/** A substitution as it is written, and with the escapes that backticks and quotes take off. */
+const unescaped = (body) => (body.includes("\\") ? [body, body.replace(/\\([$`"\\])/g, "$1")] : [body]);
 
 function quoteReadings(text) {
   const levels = [...(text.includes("#") ? [-1] : []), ...(text.includes("<<") ? [0, MAX_DEPTH] : [])];
@@ -1021,8 +1016,28 @@ const DOWNLOADS = { curl: curlTargets, wget: wgetTargets };
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
 
-// A word whose first unknown part starts a path segment.
-const FILLED_IN = /^((?:[^$`]*\/)?)(?:\$\{[^}]*\}|\$\([^)]*\)|\$\w+|`[^`]*`)(.*)$/s;
+// A word whose first unknown part starts a path segment: the text before, a name, what else is in it, the text after.
+const FILLED_IN = /^((?:[^$`]*\/)?)(?:\$(\w+)|\$\{(\w+)([^}]*)\}|\$\(([^)]*)\)|`([^`]*)`)(.*)$/s;
+const NOT_IN_PATH = /:[-=+?]|[\s"'`=;&|<>(){},]+/;
+const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)\+?=((?:"[^"]*"|'[^']*'|\\[^]|[^\s;&|()<>'"`\\])*)/g;
+const LOOPED = /\bfor\s+(\w+)\s+in\s([^;\n]*)/g;
+
+/** The values that assignments and `for` loops give each variable, as far as they can be read and are wanted. */
+function givenValues(texts, isWanted) {
+  const given = new Map();
+  const add = (name, raw) => {
+    const value = expandHome(raw.replace(/["'\\]/g, ""));
+    if (value.includes("$") || !isWanted(value)) return;
+    if (!given.has(name)) given.set(name, new Set());
+    given.get(name).add(value);
+  };
+  for (const text of texts) {
+    for (const [, name, value] of text.matchAll(ASSIGNED)) add(name, value);
+    for (const [, name, list] of text.matchAll(LOOPED)) for (const value of list.split(/\s+/)) add(name, value);
+  }
+  return given;
+}
+
 const FIND_ACTION = /^-(?:delete|(?:exec|ok)(?:dir)?)$/;
 // An expansion can come out empty. One that never closes takes the rest of the word, so that a word with
 // many of them is read once.
@@ -1083,10 +1098,10 @@ function innerCommands(cmd, redirects) {
   return inner;
 }
 
-/** Whether any of these commands inside another one is a hit. Too deep to follow is refused. */
+/** Whether any of these commands at this depth is a hit. Too deep to follow is refused. */
 function anyInner(inner, depth, isHit) {
   if (!inner.length) return false;
-  if (depth >= MAX_DEPTH) throw new TooComplexError("nested too deep");
+  if (depth > MAX_DEPTH) throw new TooComplexError("nested too deep");
   return inner.some((command) => readingsOf(command).some(isHit));
 }
 
@@ -1156,18 +1171,16 @@ export function writesProtectedPath(command, cwd, protectedPaths, exactPaths = [
       );
     });
   };
-  // A variable can hold any word of the command. Only words that name part of a protected path are tried.
+  // What the command itself puts in a variable, when that can name part of a protected path.
   const lastNames = new Set(resolvedProtected.flatMap((p) => p.split("/").slice(-2)));
-  let values;
-  const valuesHere = () =>
-    (values ??= [...new Set(readings.flatMap((text) => wordsOf(readTokens(text).tokens)).flatMap(endings))]
-      .flatMap((word) => word.split(/:[-=+?]|[\s"'`=;&|<>(){},]+/))
-      .map(expandHome)
-      .filter((value) => !value.includes("$") && (/[*?[]/.test(value) || value.split("/").some((name) => lastNames.has(name))))
-      .filter((value, i, all) => all.indexOf(value) === i));
+  const namesPart = (value) => value.split("/").some((name) => lastNames.has(name));
+  let given;
   const hitsFilledIn = (expanded, whole, base) => {
-    const [, before, after] = FILLED_IN.exec(expanded) ?? [];
-    return after !== undefined && valuesHere().some((value) => hitsPlain(before + value + after, whole, base));
+    const [, before, plain, braced, rest, output, ticks, after] = FILLED_IN.exec(expanded) ?? [];
+    if (after === undefined) return false;
+    given ??= givenValues(readings, (value) => /[*?[]/.test(value) || namesPart(value));
+    const values = [...(given.get(plain ?? braced) ?? []), ...(rest ?? output ?? ticks ?? "").split(NOT_IN_PATH).map(expandHome).filter(namesPart)];
+    return values.some((value) => hitsPlain(before + value + after, whole, base));
   };
   const hits = ({ word: raw, whole }, bases) =>
     namedInUnknown(raw, bases) ||
@@ -1223,7 +1236,7 @@ function writesOneOf(command, folders, check, depth) {
   if (check.done.has(key)) return false;
   check.done.add(key);
   spend(key.length);
-  const inside = (inner, bases) => anyInner(inner, depth, (text) => writesOneOf(text, bases, check, depth + 1));
+  const inside = (inner, bases, at = depth + 1) => anyInner(inner, at, (text) => writesOneOf(text, bases, check, at));
   const { tokens, complete } = readTokens(command);
   // bash runs the lines before one it cannot read, so what is readable is still checked.
   if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
@@ -1277,7 +1290,10 @@ function writesOneOf(command, folders, check, depth) {
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, bases))) return true;
     if (inside(innerCommands(cmd, redirects), bases)) return true;
   }
-  return inside(substitutions(command), seen);
+  // Where a substitution stands is not known here, so it is read once for each folder.
+  const { inner, rest } = readNesting(command);
+  const nested = inner.flatMap(unescaped);
+  return seen.some((folder) => inside(nested, [folder]) || (rest !== null && inside(unescaped(rest), [folder], depth)));
 }
 
 export function invokesPolicyAdmin(command) {
@@ -1290,7 +1306,7 @@ function runsPolicyAdmin(command, depth, done) {
   if (done.has(command)) return false;
   done.add(command);
   spend(command.length);
-  const inside = (inner) => anyInner(inner, depth, (text) => runsPolicyAdmin(text, depth + 1, done));
+  const inside = (inner, at = depth + 1) => anyInner(inner, at, (text) => runsPolicyAdmin(text, at, done));
   const { tokens, complete } = readTokens(command);
   if (!complete && POLICY_ADMIN.test(command)) return true;
   const named = wordsOf(tokens).flatMap(endings).some((w) => POLICY_ADMIN.test(w));
@@ -1300,5 +1316,7 @@ function runsPolicyAdmin(command, depth, done) {
     if (named && (hidesCommand(argv, cmd) || INTERPRETERS.has(name) || POLICY_ADMIN.test(name))) return true;
     return inside(innerCommands(cmd, redirects));
   });
-  return runs || inside(substitutions(command));
+  if (runs) return true;
+  const { inner, rest } = readNesting(command);
+  return inside(inner.flatMap(unescaped)) || (rest !== null && inside(unescaped(rest), depth));
 }
