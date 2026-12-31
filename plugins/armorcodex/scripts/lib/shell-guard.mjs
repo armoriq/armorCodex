@@ -891,13 +891,15 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   };
   /** `find` that deletes or runs a command, from a folder that holds a protected path. */
   const findsProtected = (args, bases) => {
-    const acts = args.some((arg) => arg === "-delete" || /^-(?:exec|ok)(?:dir)?$/.test(arg));
-    if (!acts) return false;
+    const action = args.findIndex((arg) => arg === "-delete" || /^-(?:exec|ok)(?:dir)?$/.test(arg));
+    if (action === -1) return false;
     if (args.some((arg) => /^-files0-from/.test(arg))) return true;
     const starts = [];
     let at = 0;
     for (; at < args.length && !/^[(!]/.test(args[at]); at++) {
       // BSD find takes a start folder with -f, also joined to it or behind other letters.
+      // Before any folder, BSD find reads -follow or -fls as such a start and GNU find as a test.
+      if (!starts.length && /^-(?:follow|fstype|false|fprint0?|fprintf|fls|flags)$/.test(args[at])) return true;
       const [, joinedStart] = /^-[HLPEXdsx]*f(?!ollow$|stype$|alse$|print0?$|printf$|ls$|lags$)(.*)$/s.exec(args[at]) ?? [];
       if (joinedStart !== undefined) starts.push(joinedStart || (args[++at] ?? "."));
       else if (args[at] === "-D") at++;
@@ -905,7 +907,8 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
       else if (!/^-(?:[HLPEXdsx]+|O\d*|-)$/.test(args[at])) break;
     }
     if (!(starts.length ? starts : ["."]).some((word) => hits({ word, whole: true }, bases))) return false;
-    const values = args.filter((_, i) => /^-i?name$/.test(args[i - 1] ?? ""));
+    // A name after the action comes too late to limit it.
+    const values = args.slice(0, action).filter((_, i) => /^-i?name$/.test(args[i - 1] ?? ""));
     // A value the shell fills in, find unescapes or a class can be any name.
     const patterns = values.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
