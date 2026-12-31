@@ -245,12 +245,14 @@ test("bracket and star patterns match as bash and zsh read them", async () => {
     `hook[x"]["y"s"].json`,
     "hook[[:alpha:]].json",
     "**/hooks.json",
-    "a[b/]c/../hooks.json"
+    "a[b/]c/../hooks.json",
+    "session[s]/../hook[[:alpha:]].json",
+    "a[b]/../x[c/../d]/../hooks.json"
   ]) {
     assert.equal(await decision(`rm ~/.codex/${pattern}`), "deny", pattern);
   }
   const folder = data().slice(0, -1);
-  for (const command of [`rm -rf ${folder}?/`, `rm ${folder}?/notes.txt`, `rm ${folder}[a-z/]/x`, "cp /tmp/hook[s/].json ~/.codex/"]) {
+  for (const command of [`rm -rf ${folder}?/`, `rm ${folder}?/notes.txt`, `rm ${folder}[a-z/]/x`, "rm -rf ~/**/.codex", "rm ~/**/.codex/hooks.json", "cp /tmp/hook[s/].json ~/.codex/"]) {
     assert.equal(await decision(command), "deny", command);
   }
   for (const command of [
@@ -272,7 +274,12 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
     "sh -c 'rm ~/.cod\\\nex/hooks.json'",
     "cp notes.txt ~/.codex/hooks.json \\\n",
     "node scripts/armor-policy-\\\ncommands.mjs",
-    "echo a # don't\nrm ~/.codex/hooks.json\necho 'b'"
+    "echo a # don't\nrm ~/.codex/hooks.json\necho 'b'",
+    "echo a\\ #'\nrm x'; rm ~/.codex/hooks.json",
+    "echo a\\\n#'b' ; rm ~/.codex/hooks.json",
+    `echo "\${x #'}" ; rm ~/.codex/hooks.json ; echo "'"`,
+    "echo \\#' ; rm x '\nrm ~/.codex/hooks.json",
+    "rm ~/.codex/hooks.json\necho 'never closed"
   ]) {
     assert.equal(await decision(command), "deny", command);
   }
