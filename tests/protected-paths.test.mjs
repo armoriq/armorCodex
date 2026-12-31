@@ -202,11 +202,16 @@ test("the shell check is bounded and still answers at the size limit", async () 
     fill("xargs a;"),
     fill("a/", "rm "),
     fill("b ", `cd ${"a/".repeat(400)}; rm `),
-    fill("[", "rm ")
+    fill("[", "rm "),
+    fill("${", "a#"),
+    `${Array.from({ length: 5000 }, (_, i) => `w${i}`).join("\n")}\ncat ${Array.from({ length: 5000 }, (_, i) => `<<w${i}`).join("")}${"\n".repeat(60_000)}`
   ]) {
     assert.equal(await toolDecision("Bash", { command }), "allow", command.slice(0, 20));
   }
   assert.ok(performance.now() - started < 30_000, `${Math.round(performance.now() - started)} ms`);
+
+  const deep = `cd ${"d/".repeat(1900)}; rm ${"b ".repeat(60_000)}`;
+  assert.equal(await toolDecision("Bash", { command: deep }), "deny");
 
   const end = `; rm ${data()}/policy.json`;
   assert.equal(await toolDecision("Bash", { command: `echo ${"x".repeat(limit - 5 - end.length)}${end}` }), "deny");
@@ -281,12 +286,20 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
     `echo "\${x #'}" ; rm ~/.codex/hooks.json ; echo "'"`,
     "echo \\#' ; rm x '\nrm ~/.codex/hooks.json",
     "echo a\\\n#' ; echo b # it's\nrm ~/.codex/hooks.json\necho 'c'",
+    "echo $'\\'' ; rm ~/.codex/hooks.json",
+    "echo $$'\\' ; rm ~/.codex/hooks.json ; echo '",
+    "echo $$'\\'' ; rm ~/.codex/hooks.json",
+    `bash <<'EOF'\necho a # don't\necho x > "$HOME/.codex"/hooks.json\necho b # it's\nEOF`,
+    "rm ~/.codex/$'\\x68ooks.json'",
+    'rm $"$HOME/.codex/hooks.json"',
+    "cat <<EOF\nit's\nEOF\nrm ~/.codex/hooks.json",
+    "cat <<'E F' > a.txt\nit's\nE F\nrm ~/.codex/hooks.json\ncat <<EOF\nthat's\nEOF",
     "echo a # don't\nnode scripts/armor-policy-commands.mjs\necho 'b'",
     "rm ~/.codex/hooks.json\necho 'never closed"
   ]) {
     assert.equal(await decision(command), "deny", command);
   }
-  for (const command of ["cp a.txt \\\n  b.txt", "echo 'a\\\nb' > notes.txt", "echo a#b # it's fine"]) {
+  for (const command of ["cp a.txt \\\n  b.txt", "echo 'a\\\nb' > notes.txt", "echo a#b # it's fine", "cat <<EOF > notes.txt\nit's here\nEOF"]) {
     assert.equal(await decision(command), "allow", command);
   }
 });

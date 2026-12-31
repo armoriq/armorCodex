@@ -251,6 +251,7 @@ test("data.class in and a path-qualified bash program match", () => {
   const allowed = (tool, params) => evaluatePolicy({ policy: document, toolName: tool, toolParams: params }).allowed;
   assert.equal(allowed("Bash", { command: "echo 4111 1111 1111 1111" }), false);
   assert.equal(allowed("Bash", { command: "/bin/rm -rf build" }), false);
+  assert.equal(allowed("Bash", { command: "\\\n rm -rf build" }), false);
   assert.equal(allowed("Bash", { command: "ls" }), true);
 });
 
