@@ -526,7 +526,18 @@ test("a download that takes its name from the address is checked", async () => {
     "wget --mirr -P ~ https://localhost/",
     "wget -e dir_prefix=$HOME/.codex https://localhost/hooks.json",
     "wget --exec=dir_prefix=$HOME/.codex https://localhost/hooks.json",
-    "wget --config=x https://localhost/hooks.json",
+    "cd ~/.codex; wget --conf=x https://localhost/a",
+    "wget --pag -nH -P ~ https://localhost/x",
+    "cd ~; wget -U -P build -x -nH https://localhost/.codex/hooks.json",
+    "cd ~; wget --user-agent -P build -x -nH https://localhost/.codex/hooks.json",
+    "wget -e output_document=$HOME/.codex/hooks.json https://localhost/x",
+    "wget -qO$HOME/.codex/hooks.json https://localhost/x",
+    "cd ~/.codex && curl -K cfg https://localhost/x",
+    "cd ~/.codex && curl -w '%output{hooks.json}x' https://localhost/x",
+    "cd ~/.codex && curl -w '%output{>>hooks.json}x' https://localhost/x",
+    "cd ~/.codex && curl -o '#1.json' 'https://localhost/{hooks,x}'",
+    "cd ~/.codex && curl -sDhooks.json https://localhost/x",
+    "curl --output-dir ~/.codex -o hooks.json https://localhost/x",
     "d=.codex; cd ~/$d; curl -s4o config.toml localhost",
     "d=.codex; cd ~/$d; curl -#o config.toml localhost"
   ]) {
@@ -539,12 +550,27 @@ test("a download that takes its name from the address is checked", async () => {
     "cd ~/.codex && curl -O https://localhost/notes.txt",
     "wget -r -P build https://localhost/x",
     "wget -r -np -e robots=off https://localhost/x",
+    "wget -Orelease.tgz https://localhost/x",
+    "wget -qO/dev/null https://localhost/x",
+    "wget -Pvendor https://localhost/x",
+    "wget -e use_proxy=yes https://localhost/x",
+    "wget --config=x https://localhost/x",
+    "curl -K cfg https://localhost/x",
+    "curl -sS -w '%{http_code}' -o /dev/null https://localhost/x",
+    "curl -fsSL -X POST -H 'Accept: x/y' -d '{\"a\":1}' https://localhost/x",
     "wget -qO- https://localhost/x",
     "wget -q --show-progress https://localhost/a.tgz",
     "curl -fsSL https://localhost/install.sh -o install.sh"
   ]) {
     assert.equal(await decision(command), "allow", command);
   }
+});
+
+test("a shell command given as a list or as cmd is checked too", async () => {
+  for (const input of [{ cmd: "rm ~/.codex/hooks.json" }, { command: ["bash", "-lc", "rm ~/.codex/hooks.json"] }, { command: ["rm", `${home}/.codex/hooks.json`] }]) {
+    assert.equal(await toolDecision("Bash", input), "deny", JSON.stringify(input));
+  }
+  assert.equal(await toolDecision("Bash", { command: ["ls", "-la"] }), "allow");
 });
 
 test("a test in double brackets is only read", async () => {

@@ -819,41 +819,78 @@ function outputFiles(cmd) {
   });
 }
 
-// wget takes a long option by any clear beginning, so these match beginnings.
-const DOWNLOADS = {
-  curl: {
-    named: /^-[^-]*O|^--remote-n/,
-    // The server or a list decides the name.
-    open: /^-[^-]*J|^--remote-h/,
-    folder: /^--output-d[a-z-]*(?:=(.*))?$/s
-  },
-  wget: {
-    named: /^/,
-    open: /^-[^-]*i|^--(?:in|content-d|tr)/,
-    folder: /^(?:-[^-P]*P|--directory-p[a-z-]*(?:=|$))(.*)$/s,
-    // Folders are made below the target.
-    tree: /^-[^-]*[rmxp]|^--(?:rec|mi|force-d|protocol-d|page)/,
-    // A setting can change the target. This one cannot.
-    setting: /^(?:-[^-]*e|--ex[a-z]*(?:=|$)|--config)/,
-    harmless: /^(?:-e|--ex[a-z]*=?)?\s*robots\s*=/
+/**
+ * The options and operands of a command in order. A short option in `valued` takes the rest of its word or the next
+ * one. What follows a long option may be its value or not, so it is given as the value and read on as well.
+ */
+function readOptions(args, valued) {
+  const options = [];
+  const operands = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    const [, long, value] = /^(--[^=]+)(?:=(.*))?$/s.exec(word) ?? [];
+    if (long) options.push({ name: long, value: value ?? args[i + 1] ?? "", isJoined: value !== undefined });
+    else if (!/^-./.test(word)) operands.push(word);
+    else {
+      for (let at = 1; at < word.length; at++) {
+        // wget: -nc, -np and the like are one option.
+        const name = valued.pairs?.includes(word[at]) ? word.slice(at, ++at + 1) : word[at];
+        const takesValue = valued.letters.includes(name);
+        options.push({ name: `-${name}`, value: takesValue ? word.slice(at + 1) || (args[i + 1] ?? "") : "" });
+        if (!takesValue) continue;
+        if (at === word.length - 1) i++;
+        break;
+      }
+    }
   }
-};
-
-/** What curl and wget can write when they name a file after the address they load. */
-function downloads([name, ...args]) {
-  const tool = DOWNLOADS[path.basename(name ?? "")];
-  if (!tool || !args.some((arg) => tool.named.test(arg))) return [];
-  if (args.some((arg, i) => tool.setting?.test(arg) && !tool.harmless.test(arg) && !tool.harmless.test(args[i + 1] ?? ""))) return exact([null]);
-  // The last folder option counts, but one can also be the value of another option, so all are checked.
-  const folders = [".", ...args.flatMap((arg, i) => (tool.folder.test(arg) ? [tool.folder.exec(arg)[1] || (args[i + 1] ?? ".")] : []))];
-  if (args.some((arg) => tool.tree?.test(arg))) return whole(folders.length > 1 ? folders.slice(1) : folders);
-  const files = args
-    .filter((arg) => !arg.startsWith("-"))
-    // A name with a list, a class or a % code can come out as another one.
-    .map((address) => path.basename(address.replace(/[?#].*$/s, "")).replace(/^.*[{}[\]%].*$/s, "*"));
-  if (args.some((arg) => tool.open.test(arg))) files.push("*");
-  return exact(folders.flatMap((folder) => files.map((file) => `${folder}/${file}`)));
+  return { options, operands };
 }
+
+const CURL = { letters: "AbcCdDeEFhHKmoPQrtTuUwxXyYz" };
+const WGET = { letters: "aABDeGiIloOPQRtTUwX", pairs: "n" };
+// wget takes a long option by any clear beginning, so these match beginnings.
+const WGET_TREE = /^(?:-[rmxp]|--(?:rec|mi|force-d|prot|pag).*)$/;
+const WGET_SETTING = /^(?:dirprefix|outputdocument|logfile|savecookies|input|recursive|mirror|pagerequisites|dirstruct|protocoldirectories|trustservernames|contentdisposition|warc)/;
+const WGET_ALONE = /^--(?:no-|rec|mi|pag|force-d|prot|quiet|continue|timestamping|span-hosts|relative|convert-links|adjust-extension|show-progress)/;
+
+/** The name a download gets from its address. A list, a class or a % code can come out as another name. */
+const addressName = (address) => path.basename(address.replace(/[?#].*$/s, "")).replace(/^.*[{}[\]%].*$/s, "*");
+
+/** What curl can write: named files, files named after the address, and any file here when a list or the server decides. */
+function curlTargets(args) {
+  const { options, operands } = readOptions(args, CURL);
+  const values = (pattern) => options.filter(({ name }) => pattern.test(name)).map(({ value }) => value);
+  const files = values(/^(?:-o|--out(?:p|pu|put)?)$/).map((file) => file.replace(/#\d/g, "*"));
+  if (values(/^(?:-O|--remote-n.*)$/).length) files.push(...operands.map(addressName), ...values(/^--url$/).map(addressName));
+  if (values(/^(?:-J|--remote-h.*)$/).length) files.push("*");
+  const formats = values(/^(?:-w|--wri.*)$/);
+  const others = [...values(/^-[cD]$/), ...formats.flatMap((format) => [...format.matchAll(/%output\{(?:>>)?([^}]*)\}/g)].map(([, file]) => file))];
+  // A config or format file can name any file. Like a script it is only refused where that is plainly one of ours.
+  if (values(/^(?:-K|--conf.*)$/).length || formats.some((format) => format.startsWith("@"))) others.push("./*");
+  const folders = [".", ...values(/^--output-d/)];
+  return exact([...others, ...files.flatMap((file) => [file, ...folders.map((folder) => `${folder}/${file}`)])]);
+}
+
+function wgetTargets(args) {
+  const { options, operands } = readOptions(args, WGET);
+  const values = (pattern) => options.filter(({ name }) => pattern.test(name)).map(({ value }) => value);
+  const settings = values(/^(?:-e|--exe.*)$/).map((setting) => setting.split("=")[0].toLowerCase().replace(/[-_\s]/g, ""));
+  if (settings.some((setting) => WGET_SETTING.test(setting))) return exact([null]);
+  const named = values(/^(?:-[oOa]|--output-[df].*|--ap.*)$/);
+  const isFolder = ({ name }) => /^(?:-P|--dir.*)$/.test(name);
+  const folders = options.filter(isFolder).map(({ value }) => value);
+  // Behind a long option that may take a value, a folder option can be that value.
+  const isSure = options.some((option, i) => isFolder(option) && !(/^--/.test(options[i - 1]?.name ?? "") && !options[i - 1].isJoined && !WGET_ALONE.test(options[i - 1].name)));
+  const places = isSure ? folders : [".", ...folders];
+  const files = values(/^(?:-O|--output-d.*)$/).length ? [] : operands.map(addressName);
+  if (values(/^(?:-i|--(?:inp|content-d|tr|conf).*)$/).length) files.push("*");
+  return [
+    ...exact([...named, ...places.flatMap((folder) => files.map((file) => `${folder}/${file}`))]),
+    ...(options.some(({ name }) => WGET_TREE.test(name)) ? whole(places) : [])
+  ];
+}
+
+const DOWNLOADS = { curl: curlTargets, wget: wgetTargets };
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
 
@@ -1058,7 +1095,7 @@ function writesOneOf(command, folders, check, depth) {
     if (name === "find" && findsProtected(cmd.slice(1), bases)) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, bases))) return true;
-    if (!READ_ONLY.has(name) && [...exact(outputFiles(cmd)), ...downloads(cmd)].some((w) => hits(w, bases))) return true;
+    if (!READ_ONLY.has(name) && (DOWNLOADS[name]?.(cmd.slice(1)) ?? exact(outputFiles(cmd))).some((w) => hits(w, bases))) return true;
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, bases))) return true;
     if (
       depth < MAX_DEPTH &&
