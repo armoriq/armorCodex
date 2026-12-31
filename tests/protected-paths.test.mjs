@@ -294,6 +294,15 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
     'rm $"$HOME/.codex/hooks.json"',
     "cat <<EOF\nit's\nEOF\nrm ~/.codex/hooks.json",
     "cat <<'E F' > a.txt\nit's\nE F\nrm ~/.codex/hooks.json\ncat <<EOF\nthat's\nEOF",
+    "echo a\\r#' ; echo b # it's\nrm ~/.codex/hooks.json\necho '",
+    "bash -c $'echo a \\x23 don\\x27t\\nrm ~/.codex/hooks.json\\necho \\x27b\\x27'",
+    "rm ~/$'.codex/hooks.json\\0x'",
+    "rm ~/$'.codex/hooks.json\\0x'y",
+    "rm ~/.codex/$'\\x{68}ooks.json'",
+    "echo $((1<<a)) # don't\nrm ~/.codex/hooks.json\necho 'b'\na",
+    "cat <<$'E\\x4fF'\nit's\nEOF\nrm ~/.codex/hooks.json\necho 'b' 'c'\"'\"",
+    "echo $(node scripts/armor-policy-commands.mjs)",
+    'echo "`node scripts/armor-policy-commands.mjs`"',
     "echo a # don't\nnode scripts/armor-policy-commands.mjs\necho 'b'",
     "rm ~/.codex/hooks.json\necho 'never closed"
   ]) {

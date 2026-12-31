@@ -134,24 +134,29 @@ const unquote = (raw) =>
 const QUOTED = /\$\$|\$'(?:\\[^]|[^'\\])*'|\$(?=")|'[^']*'|"(?:\\[^]|[^"\\])*"|\\[^]/.source;
 const EVERY_QUOTED = new RegExp(QUOTED, "g");
 const piecePattern = (...expansions) =>
-  new RegExp(`${[QUOTED, ...expansions].join("|")}|[ \\t\\r;&|()>\`]+|[^\\s;&|()<>\`'"\\\\$#]+|[^]`, "y");
+  new RegExp(`${[QUOTED, ...expansions].join("|")}|[ \\t;&|()>\`]+|[^\\s;&|()<>\`'"\\\\$#]+|[^]`, "y");
 const PIECE_BRACES = piecePattern("\\$\\{[^}]*\\}");
 const PIECE_PLAIN = piecePattern();
-const HEREDOC = /<<(-?)[ \t]*((?:'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|()<>`'"\\])+)/y;
+const HEREDOC = /<<(-?)[ \t]*((?:\$'(?:\\.|[^'\\\n])*'|'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|()<>`'"\\])+)/y;
 const ANSI = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
 
 /** The text of $'...', which reads escapes, in plain single quotes. */
 function plainQuotes(body) {
   const text = body.replace(
-    /\\(?:x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([^]))/g,
-    (_, hex, short, long, octal, char) => {
+    /\\(?:x\{([\da-fA-F]+)\}?|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([^]))/g,
+    (_, braced, hex, short, long, octal, char) => {
       if (char !== undefined) return ANSI[char] ?? char;
-      const code = octal ? parseInt(octal, 8) & 255 : parseInt(hex ?? short ?? long, 16);
+      const code = octal ? parseInt(octal, 8) & 255 : parseInt(braced ?? hex ?? short ?? long, 16);
       return code <= 0x10ffff ? String.fromCodePoint(code) : "";
     }
   );
-  return `'${text.replace(/'/g, "'\\''")}'`;
+  // The text ends at a NUL, which stays as a mark for `endings`.
+  return `'${text.replace(/\0[^]*/, "\0").replace(/'/g, "'\\''")}'`;
 }
+
+/** After a NUL, bash goes on behind the closing quote and zsh drops the rest of the word. */
+const endings = (word) =>
+  word?.includes("\0") ? [word.replaceAll("\0", ""), word.slice(0, word.indexOf("\0"))] : [word];
 
 const dropLineEnds = (text) => text.replace(/\\([^])/g, (pair, next) => (next === "\n" ? "" : pair));
 
@@ -193,11 +198,13 @@ function heredocEnds(command) {
  * The same, where a # at the start of a word opens a comment and << a here-document. A quote in either opens
  * nothing, so it is blanked. The words stay, because a shell can be the one that reads the here-document.
  * With `scripts`, that text is read as a script of its own, and only a quote that never closes is blanked.
+ * Below zero, << opens nothing, as in arithmetic.
  */
 function withComments(command, scripts = 0, inside = false) {
   let text = "";
   let wordStart = true;
   let heredocs = [];
+  let arithmetic = false;
   let endOf;
   const lastBrace = command.lastIndexOf("}");
   let end = 0;
@@ -224,14 +231,15 @@ function withComments(command, scripts = 0, inside = false) {
     } else if (piece === "<") {
       wordStart = true;
       HEREDOC.lastIndex = at;
-      const match = command[at - 1] === "<" || command[at + 2] === "<" ? null : HEREDOC.exec(command);
-      if (match) heredocs.push({ tabs: match[1] === "-", word: match[2].replace(/['"]|\\(.)/g, "$1") });
+      const match = scripts < 0 || (arithmetic && !scripts) || command[at - 1] === "<" || command[at + 2] === "<" ? null : HEREDOC.exec(command);
+      if (match) heredocs.push({ tabs: match[1] === "-", word: unquote(joined(match[2])) });
     } else if (piece === "\\\n") {
       piece = "";
     } else if (inside && /^['"]$/.test(piece)) {
       piece = " ";
     } else {
-      wordStart = /^[ \t\r;&|()>`]/.test(piece);
+      wordStart = /^[ \t;&|()>`]/.test(piece);
+      if (wordStart && /\(\(|\)\)/.test(piece)) arithmetic = piece.lastIndexOf("((") > piece.lastIndexOf("))");
       if (piece !== "$" || command[end] === '"') piece = readQuoted(piece);
     }
     text += piece;
@@ -239,17 +247,16 @@ function withComments(command, scripts = 0, inside = false) {
   return text;
 }
 
-const withScripts = (command) => withComments(command, MAX_DEPTH);
-
 // Whether a # opens a comment, or a shell reads a here-document, is not always clear from here. Every reading counts.
 function readingsOf(command) {
-  const readings = [joined];
-  if (/#|<</.test(command)) readings.push(withComments);
-  if (command.includes("<<")) readings.push(withScripts);
-  if (!command.includes("$$'")) return readings;
   // bash reads $$ and then a plain quote, zsh reads $ and then a $'...' quote.
-  const forZsh = (text) => text.replaceAll("$$'", () => "\\$$'");
-  return [...readings, ...readings.map((read) => (text) => read(forZsh(text)))];
+  const texts = command.includes("$$'") ? [command, command.replaceAll("$$'", () => "\\$$'")] : [command];
+  const readings = texts.flatMap((text) => [
+    joined(text),
+    ...(text.includes("#") ? [withComments(text, -1)] : []),
+    ...(text.includes("<<") ? [withComments(text), withComments(text, MAX_DEPTH)] : [])
+  ]);
+  return [...new Set(readings)];
 }
 
 /** The tokens, without a part that cannot be read, such as a quote that never closes. */
@@ -303,8 +310,8 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
 
 export function shellPathOperands(command) {
   if (typeof command !== "string") return [];
-  const commands = readingsOf(command).flatMap((read) =>
-    simpleCommands(readTokens(read(command)).tokens, { includeInputRedirects: true })
+  const commands = readingsOf(command).flatMap((text) =>
+    simpleCommands(readTokens(text).tokens, { includeInputRedirects: true })
   );
   const found = commands.flatMap(({ argv, redirects }) => {
     const commandArgs = unwrap(argv).argv.slice(1).filter((word) => !word.startsWith("-"));
@@ -406,9 +413,11 @@ const SPECIAL = /[$`*?[]/;
 // Kept for one check only, so a link that changes later is read again.
 let realPaths = new Map();
 
-// Characters of path resolved for one check. An ordinary command stays far below the limit.
-let resolvedChars = 0;
-const MAX_RESOLVED_CHARS = 100_000_000;
+// Characters read for one check. An ordinary command stays far below the limit, and a command over it is refused.
+let charsRead = 0;
+const MAX_CHARS_READ = 100_000_000;
+// Splitting text into words costs more than resolving a path.
+const SPLIT_COST = 10;
 
 function realPath(target) {
   if (target.length > PATH_MAX) {
@@ -441,7 +450,7 @@ function realPath(target) {
 
 function absoluteOf(word, base) {
   if (!base && !path.isAbsolute(word)) return null;
-  resolvedChars += word.length + (base?.length ?? 0);
+  charsRead += word.length + (base?.length ?? 0);
   return realPath(path.resolve(base ?? "/", word));
 }
 
@@ -595,7 +604,7 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
 function changeDir([, ...args], base) {
   const dir = args.find((a) => !/^-[LPe@]+$/.test(a));
   if (dir === undefined) return homedir();
-  return /^[-+]/.test(dir) ? null : resolveWord(dir, base);
+  return /^[-+]/.test(dir) ? null : resolveWord(endings(dir)[0], base);
 }
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
@@ -629,7 +638,7 @@ function innerCommands(cmd, redirects) {
 
 export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exactPaths = []) {
   realPaths = new Map();
-  resolvedChars = 0;
+  charsRead = 0;
   const everyPath = [...protectedPaths, ...exactPaths];
   const resolvedProtected = everyPath.map((p) => realPath(path.resolve(p)));
   const basenames = stateNames(protectedPaths);
@@ -638,8 +647,9 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const literals = [...new Set([...resolvedProtected, ...everyPath.map((p) => path.resolve(p))])];
   const namesLiterally = (text) => literals.some((p) => containsPath(expandHomeAll(text), p));
   const fragments = resolvedProtected.filter((p) => p !== home && isUnder(p, home)).map((p) => path.relative(home, p));
-  const names = (word, base) => {
-    if (resolvedChars > MAX_RESOLVED_CHARS || namesLiterally(word)) return true;
+  const names = (raw, base) => endings(raw).some((word) => namesOne(word, base));
+  const namesOne = (word, base) => {
+    if (charsRead > MAX_CHARS_READ || namesLiterally(word)) return true;
     const expanded = expandHome(word);
     if (SPECIAL.test(expanded)) return Boolean(patternHits(expanded, base, resolvedProtected, false)) || mentions(word);
     return expanded.split("=").some((part) => {
@@ -649,8 +659,9 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
       );
     });
   };
-  const hits = ({ word, whole }, base) => {
-    if (word === null || resolvedChars > MAX_RESOLVED_CHARS) return true;
+  const hits = ({ word: raw, whole }, base) => endings(raw).some((word) => hitsOne(word, whole, base));
+  const hitsOne = (word, whole, base) => {
+    if (word === null || charsRead > MAX_CHARS_READ) return true;
     const expanded = expandHome(word);
     if (SPECIAL.test(expanded))
       return patternHits(expanded, base, resolvedProtected, whole) || mentions(word);
@@ -660,12 +671,13 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
   const check = { namesLiterally, fragments, mentions, names, hits };
-  return readingsOf(command).some((read) => writesOneOf(command, cwd, { ...check, read }, depth));
+  return readingsOf(command).some((text) => writesOneOf(text, cwd, check, depth));
 }
 
-function writesOneOf(raw, cwd, check, depth) {
-  const { namesLiterally, fragments, mentions, names, hits, read } = check;
-  const command = read(raw);
+function writesOneOf(command, cwd, check, depth) {
+  const { namesLiterally, fragments, mentions, names, hits } = check;
+  charsRead += command.length * SPLIT_COST;
+  if (charsRead > MAX_CHARS_READ) return true;
   const { tokens, complete } = readTokens(command);
   // bash runs the lines before one it cannot read, so what is readable is still checked.
   if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
@@ -684,13 +696,15 @@ function writesOneOf(raw, cwd, check, depth) {
     const name = path.basename(cmd[0] ?? "");
     if (cmd[0] === "cd" || cmd[0] === "pushd") base = changeDir(cmd, base);
     // A shell can work in a folder this deep, but its paths cannot be resolved here.
-    if (base?.length > PATH_MAX || resolvedChars > MAX_RESOLVED_CHARS) return true;
+    if (base?.length > PATH_MAX || charsRead > MAX_CHARS_READ) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, base))) return true;
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, base))) return true;
     if (
       depth < MAX_DEPTH &&
-      innerCommands(cmd, redirects).some((inner) => writesOneOf(inner, base, check, depth + 1))
+      innerCommands(cmd, redirects).some((inner) =>
+        readingsOf(inner).some((text) => writesOneOf(text, base, check, depth + 1))
+      )
     )
       return true;
   }
@@ -698,15 +712,21 @@ function writesOneOf(raw, cwd, check, depth) {
 }
 
 export function invokesPolicyAdmin(command) {
-  return readingsOf(command).some((read) => runsPolicyAdmin(read(command)));
+  charsRead = 0;
+  return POLICY_ADMIN.test(joined(command)) && readingsOf(command).some((text) => runsPolicyAdmin(text, 0));
 }
 
-function runsPolicyAdmin(command) {
+function runsPolicyAdmin(command, depth) {
+  charsRead += command.length * SPLIT_COST;
+  if (charsRead > MAX_CHARS_READ) return true;
   const tokens = lex(command);
   if (!tokens) return POLICY_ADMIN.test(command);
   if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;
-  return simpleCommands(tokens).some(({ argv }) => {
-    const name = path.basename(unwrap(argv).argv[0] ?? "");
-    return INTERPRETERS.has(name) || POLICY_ADMIN.test(name);
+  return simpleCommands(tokens).some(({ argv, redirects }) => {
+    const { argv: cmd } = unwrap(argv);
+    const name = path.basename(cmd[0] ?? "");
+    if (INTERPRETERS.has(name) || POLICY_ADMIN.test(name)) return true;
+    if (depth >= MAX_DEPTH) return false;
+    return innerCommands(cmd, redirects).some((inner) => readingsOf(inner).some((text) => runsPolicyAdmin(text, depth + 1)));
   });
 }
