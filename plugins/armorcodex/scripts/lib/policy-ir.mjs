@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { shellPathOperands } from "./shell-guard.mjs";
+import { joinLines, shellPathOperands } from "./shell-guard.mjs";
 import {
   isMatcherSpec,
   isPlainObject,
@@ -233,7 +233,7 @@ function commandText(params) {
 }
 
 export function parseBashCommand(command) {
-  const raw = command.trim();
+  const raw = joinLines(command).trim();
   const withoutEnv = raw.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*/, "");
   const word = (withoutEnv.split(/\s+/)[0] || "").replace(/^["'`]+|["'`]+$/g, "");
   const program = word.split("/").pop() || word;
