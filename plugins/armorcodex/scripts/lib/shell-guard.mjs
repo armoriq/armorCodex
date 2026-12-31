@@ -822,15 +822,25 @@ function outputFiles(cmd) {
 /**
  * The options and operands of a command in order. A short option in `valued` takes the rest of its word or the next
  * one. What follows a long option may be its value or not, so it is given as the value and read on as well, and an
- * option in it is marked `maybe`.
+ * option in it is marked `maybe`. The same goes for the word after such an option.
  */
 function readOptions(args, valued) {
   const options = [];
   const operands = [];
+  let mayBeValue = false;
+  let mayBeOver = false;
   for (let i = 0; i < args.length; i++) {
     const word = args[i];
+    const maybe = mayBeOver || mayBeValue || (i > 0 && /^--[^=]+$/.test(args[i - 1]) && !valued.alone?.test(args[i - 1]));
+    mayBeValue = false;
+    // After -- there are no options, unless it is a value itself.
+    if (word === "--") {
+      if (!mayBeOver) operands.push(...args.slice(i + 1));
+      if (!maybe) break;
+      mayBeOver = true;
+      continue;
+    }
     const [, long, value] = /^(--[^=]+)(?:=(.*))?$/s.exec(word) ?? [];
-    const maybe = i > 0 && /^--[^=]+$/.test(args[i - 1]) && !valued.alone?.test(args[i - 1]);
     if (long) options.push({ name: long, value: value ?? args[i + 1] ?? "", maybe });
     else if (!/^-./.test(word)) operands.push(word);
     else {
@@ -840,7 +850,10 @@ function readOptions(args, valued) {
         const takesValue = valued.letters.includes(name);
         options.push({ name: `-${name}`, value: takesValue ? word.slice(at + 1) || (args[i + 1] ?? "") : "", maybe });
         if (!takesValue) continue;
-        if (at === word.length - 1 && !maybe) i++;
+        if (at === word.length - 1) {
+          if (maybe) mayBeValue = true;
+          else i++;
+        }
         break;
       }
     }
