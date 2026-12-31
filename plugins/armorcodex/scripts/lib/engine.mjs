@@ -198,7 +198,7 @@ function findProtectedWrite(norm, toolInput, cwd, config) {
     if (invokesPolicyAdmin(command)) {
       return "ArmorCodex: policy management is human-only. Type `armor policy` at the Codex prompt.";
     }
-    if (writesProtectedPath(command, cwd, protectedPaths, 0, exactPaths)) {
+    if (writesProtectedPath(command, cwd, protectedPaths, exactPaths)) {
       return "ArmorCodex: shell commands that write, move or delete ArmorCodex policy, state or credential files, or Codex's hook settings, are blocked. Use policy_update, which stages a change for the user to confirm.";
     }
   }
