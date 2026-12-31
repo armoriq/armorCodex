@@ -666,7 +666,10 @@ test("a variable target is not taken as a protected file when cwd is the home di
     'ls ~/.codex; echo hi > "$out/log.txt"',
     'grep -E ".*" a.txt; rm -f "$tmpfile"',
     'git commit -m "docs: mention .codex folder" && rm "$tmpfile"',
-    'ls ~/.*; rm -rf "$tmpfile"'
+    'ls ~/.*; rm -rf "$tmpfile"',
+    'tmp=$(mktemp -d); git commit -m "mention .codex"; rm -rf "$tmp"',
+    'git ls-files | while read f; do rm "$f"; done',
+    "x=$y; y=$x; rm $x"
   ]) {
     assert.equal(await toolDecision("Bash", { command }, home), "allow", command);
   }
@@ -682,7 +685,14 @@ test("a variable is read as what the command puts in it", async () => {
     "rm -rf `echo .codex`",
     "rm -rf ${y:-.codex}",
     "x=.codex; cp hooks.json $x",
-    "sh -c 'x=.codex; rm -rf $x'"
+    "sh -c 'x=.codex; rm -rf $x'",
+    "x=.codex; y=$x; rm -rf $y",
+    'x="$(echo .codex)"; rm -rf "$x"',
+    "read x <<< .codex; rm -rf $x",
+    'set -- .codex; rm -rf "$@"',
+    "x=(.npm .codex); rm -rf ${x[1]}",
+    "rm -rf $(echo .cod*)",
+    "x=.codex; rm -rf ${y:-$x}"
   ]) {
     assert.equal(await decision(command, home), "deny", command);
   }

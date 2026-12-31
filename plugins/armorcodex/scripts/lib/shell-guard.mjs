@@ -1017,25 +1017,57 @@ const DOWNLOADS = { curl: curlTargets, wget: wgetTargets };
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
 
 // A word whose first unknown part starts a path segment: the text before, a name, what else is in it, the text after.
-const FILLED_IN = /^((?:[^$`]*\/)?)(?:\$(\w+)|\$\{(\w+)([^}]*)\}|\$\(([^)]*)\)|`([^`]*)`)(.*)$/s;
-const NOT_IN_PATH = /:[-=+?]|[\s"'`=;&|<>(){},]+/;
-const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)\+?=((?:"[^"]*"|'[^']*'|\\[^]|[^\s;&|()<>'"`\\])*)/g;
+const FILLED_IN = /^((?:[^$`]*\/)?)(?:\$(\w+|[@*])|\$\{(\w+|[@*])([^}]*)\}|\$\(([^)]*)\)|`([^`]*)`)(.*)$/s;
+const NOT_IN_PATH = /:[-=+?]|[\s"'`=;&|<>(){},$]+/;
+const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)\+?=((?:"[^"]*"|'[^']*'|\$?\([^)]*\)|`[^`]*`|\\[^]|[^\s;&|()<>'"`\\])*)/g;
 const LOOPED = /\bfor\s+(\w+)\s+in\s([^;\n]*)/g;
+const REFERENCE = /\$\{?(\w+)/g;
+// These fill a variable from input or from arguments, so any word of the command can end up in it.
+const FILLS = /\b(?:read|mapfile|readarray|getopts|select|set|printf\s+-v)\b/;
+const HAS_GLOB = /[*?[]/;
 
-/** The values that assignments and `for` loops give each variable, as far as they can be read and are wanted. */
-function givenValues(texts, isWanted) {
-  const given = new Map();
+/** What a command puts in its variables. Gives the values for a name, and for the text of an expansion. */
+function givenValues(texts, namesPart) {
+  const values = new Map();
+  const sources = new Map();
+  const put = (map, name, item) => map.set(name, (map.get(name) ?? new Set()).add(item));
+  // A pattern without a letter, such as the start of a comment, is not taken from the words of another command.
+  const wordsIn = (text) =>
+    expandHomeAll(text)
+      .replace(/["'\\]/g, "")
+      .replace(REFERENCE, " ")
+      .split(NOT_IN_PATH)
+      .map(expandHome)
+      .filter((word) => namesPart(word) || (HAS_GLOB.test(word) && /\w/.test(word)));
   const add = (name, raw) => {
     const value = expandHome(raw.replace(/["'\\]/g, ""));
-    if (value.includes("$") || !isWanted(value)) return;
-    if (!given.has(name)) given.set(name, new Set());
-    given.get(name).add(value);
+    if (/[$`(]/.test(value)) {
+      for (const word of wordsIn(raw)) put(values, name, word);
+      for (const [, other] of raw.matchAll(REFERENCE)) put(sources, name, other);
+    } else if (HAS_GLOB.test(value) || namesPart(value)) put(values, name, value);
   };
   for (const text of texts) {
     for (const [, name, value] of text.matchAll(ASSIGNED)) add(name, value);
     for (const [, name, list] of text.matchAll(LOOPED)) for (const value of list.split(/\s+/)) add(name, value);
   }
-  return given;
+  const fills = texts.some((text) => FILLS.test(text));
+  const anyWord = fills ? [...new Set(texts.flatMap(wordsIn))].filter(namesPart) : [];
+  const known = new Map();
+  const ofName = (name) => {
+    if (known.has(name)) return known.get(name);
+    const names = new Set([name]);
+    for (const next of names) for (const other of sources.get(next) ?? []) names.add(other);
+    const found = new Set(anyWord);
+    for (const next of names) for (const value of values.get(next) ?? []) found.add(value);
+    known.set(name, found);
+    spend(names.size + found.size);
+    return found;
+  };
+  return (name, text = "") => [
+    ...(name ? ofName(name) : []),
+    ...wordsIn(text),
+    ...[...text.matchAll(REFERENCE)].flatMap(([, other]) => [...ofName(other)])
+  ];
 }
 
 const FIND_ACTION = /^-(?:delete|(?:exec|ok)(?:dir)?)$/;
@@ -1178,8 +1210,8 @@ export function writesProtectedPath(command, cwd, protectedPaths, exactPaths = [
   const hitsFilledIn = (expanded, whole, base) => {
     const [, before, plain, braced, rest, output, ticks, after] = FILLED_IN.exec(expanded) ?? [];
     if (after === undefined) return false;
-    given ??= givenValues(readings, (value) => /[*?[]/.test(value) || namesPart(value));
-    const values = [...(given.get(plain ?? braced) ?? []), ...(rest ?? output ?? ticks ?? "").split(NOT_IN_PATH).map(expandHome).filter(namesPart)];
+    given ??= givenValues(readings, namesPart);
+    const values = given(plain ?? braced, rest ?? output ?? ticks);
     return values.some((value) => hitsPlain(before + value + after, whole, base));
   };
   const hits = ({ word: raw, whole }, bases) =>
