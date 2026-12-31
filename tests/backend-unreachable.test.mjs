@@ -87,12 +87,12 @@ async function hook(env, payload) {
 
 const preTool = (env, tool_name, tool_input = {}) => hook(env, { hook_event_name: "PreToolUse", tool_name, tool_input });
 
-const status = async (env) => (await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "/armor status" })).decision.reason;
+const status = async (env) => (await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "armor status" })).decision.reason;
 
 function assertUnreachableDeny({ decision }) {
   assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");
   assert.match(decision.hookSpecificOutput.permissionDecisionReason, /backend_unreachable/);
-  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /\/armor status/);
+  assert.match(decision.hookSpecificOutput.permissionDecisionReason, /Run `armor status` for details\.$/);
 }
 
 test("tools map to the spec's capabilities", () => {

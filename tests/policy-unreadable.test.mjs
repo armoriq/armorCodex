@@ -17,7 +17,9 @@ async function run(policyText) {
   return { decision: await handlePreToolUse(input, config), banner: await handleSessionStart(input, config) };
 }
 
-for (const text of ['{"version": 2, "policy": {"rules": [', "[]", '{"policy": "garbage"}', '{"version": 2}']) {
+const BROKEN_CONDITION = '{"version": 1, "policy": {"rules": [{"id": "p1", "action": "deny", "tool": "Edit", "conditions": [null]}]}}';
+
+for (const text of ['{"version": 2, "policy": {"rules": [', "[]", '{"policy": "garbage"}', '{"version": 2}', BROKEN_CONDITION]) {
   test(`a policy file holding ${text} denies every tool and the banner says why`, async () => {
     const { decision, banner } = await run(text);
     assert.equal(decision?.hookSpecificOutput?.permissionDecision, "deny");

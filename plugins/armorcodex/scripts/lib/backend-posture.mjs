@@ -2,11 +2,11 @@ import { normalizeToolName } from "./common.mjs";
 import { plugin, postureTagOf } from "./edge.mjs";
 export { noteOutcome, postureRecordedAt } from "./edge.mjs";
 import { loginCommand } from "./reach.mjs";
-import { leaveOrgMonitor } from "./org-mode.mjs";
+import { leaveOrgMonitor, workspaceModeLabel } from "./org-mode.mjs";
 
 export const BACKEND_UNREACHABLE = "backend_unreachable";
 export const KEY_REJECTED = "key_rejected";
-const STATUS_COMMAND = "/armor status";
+const STATUS_COMMAND = "`armor status`";
 export const COVERAGE_LINE =
   "Codex hooks only Bash, apply_patch and MCP calls, so ArmorCodex sees no read calls.";
 
@@ -106,6 +106,7 @@ export function formatArmorStatus(config, { queuedRows, intentToken }) {
     lines.push(`  Signed in: yes (${config.backendEndpoint})`);
     const posture = postureOf(config) ?? { kind: "ok" };
     lines.push(`  Backend: ${POSTURE_LINES[posture.kind]?.(posture) ?? posture.kind} (from the last ArmorIQ call)`);
+    lines.push(`  Workspace mode: ${workspaceModeLabel(config)}`);
   }
   if (intentToken) lines.push(`  Intent token: ${intentToken}`);
   lines.push(`  Audit rows waiting to upload: ${queuedRows}`);

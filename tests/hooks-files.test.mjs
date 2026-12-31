@@ -60,3 +60,10 @@ test("the repo-local hooks file starts ArmorCodex from a plugin copy outside git
     }
   }
 });
+
+test("a hook that decides blocks when it fails, and no other does", () => {
+  const blocking = Object.entries(hookGroups("node /x/bootstrap.mjs router"))
+    .filter(([, group]) => group.hooks.some((hook) => hook.onFailure === "block"))
+    .map(([event]) => event);
+  assert.deepEqual(blocking, ["PreToolUse", "PermissionRequest"]);
+});

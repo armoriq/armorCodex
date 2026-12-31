@@ -6,11 +6,13 @@ export function routerCommand(bootstrapPath) {
 
 export function hookGroups(command) {
   const hook = (extra) => ({ type: "command", command, ...extra });
+  // Older Codex versions ignore onFailure.
+  const decides = (statusMessage) => hook({ statusMessage, onFailure: "block" });
   return {
     SessionStart: { matcher: "startup|resume", hooks: [hook({ statusMessage: "Starting ArmorCodex" })] },
     UserPromptSubmit: { hooks: [hook({ statusMessage: "Loading ArmorCodex intent policy" })] },
-    PreToolUse: { matcher: "*", hooks: [hook({ statusMessage: "Checking ArmorCodex policy" })] },
-    PermissionRequest: { matcher: "*", hooks: [hook({ statusMessage: "Checking ArmorCodex approval policy" })] },
+    PreToolUse: { matcher: "*", hooks: [decides("Checking ArmorCodex policy")] },
+    PermissionRequest: { matcher: "*", hooks: [decides("Checking ArmorCodex approval policy")] },
     PostToolUse: { matcher: "*", hooks: [hook({ statusMessage: "Auditing ArmorCodex command" })] },
     PostToolUseFailure: { matcher: "*", hooks: [hook({ statusMessage: "Auditing failed ArmorCodex command" })] },
     Stop: { hooks: [hook({ timeout: 30 })] },

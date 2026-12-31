@@ -143,11 +143,17 @@ async function readStoredPolicy(policyFilePath) {
 
 export async function loadPolicyState(policyFilePath) {
   const raw = await readStoredPolicy(policyFilePath);
-  if (raw === null) {
-    process.stderr.write(`[armorcodex] ERROR ${policyFilePath}: ${POLICY_UNREADABLE_NOTICE}\n`);
-    const denyAll = rulesToDocument([{ id: "deny-all", action: "deny", tool: "*" }]);
-    return { ...stateFrom({}, denyAll), unreadable: true };
+  try {
+    if (raw !== null) return await policyStateOf(policyFilePath, raw);
+  } catch (error) {
+    process.stderr.write(`[armorcodex] ${policyFilePath}: ${error instanceof Error ? error.message : error}\n`);
   }
+  process.stderr.write(`[armorcodex] ERROR ${policyFilePath}: ${POLICY_UNREADABLE_NOTICE}\n`);
+  const denyAll = rulesToDocument([{ id: "deny-all", action: "deny", tool: "*" }]);
+  return { ...stateFrom({}, denyAll), unreadable: true };
+}
+
+async function policyStateOf(policyFilePath, raw) {
   if (isLegacyStoredPolicy(raw)) {
     const migrated = await migrateLegacyPolicy(policyFilePath, raw);
     return stateFrom(migrated, migrated.policy);
@@ -159,22 +165,19 @@ export function computePolicyHash(policy) {
   return canonicalPolicyHash(toPolicyDocument(policy));
 }
 
-function extractStrings(value, depth, texts, keys) {
-  if (depth > 4) {
-    return;
-  }
+function extractStrings(value, texts, keys) {
   if (typeof value === "string") {
     texts.push(value);
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((entry) => extractStrings(entry, depth + 1, texts, keys));
+    value.forEach((entry) => extractStrings(entry, texts, keys));
     return;
   }
   if (isPlainObject(value)) {
     for (const [key, entry] of Object.entries(value)) {
       keys.push(key);
-      extractStrings(entry, depth + 1, texts, keys);
+      extractStrings(entry, texts, keys);
     }
   }
 }
@@ -229,7 +232,7 @@ function isPaymentTool(toolName) {
 export function detectDataClasses(toolName, toolParams) {
   const texts = [];
   const keys = [];
-  extractStrings(toolParams || {}, 0, texts, keys);
+  extractStrings(toolParams || {}, texts, keys);
   const classes = new Set();
   if (hasCardNumber(texts) || hasPaymentKeywords(texts, keys)) {
     classes.add("PCI");

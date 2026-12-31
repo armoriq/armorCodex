@@ -17,8 +17,10 @@ const HOLD_MEMORY_MS = 60 * 60 * 1000;
 export function combinePolicyDecisions(v2, local) {
   const localVerdict = local.allowed ? "allow" : "block";
   const shadow = v2?.shadow?.length ? v2.shadow : undefined;
+  const unlisted = (verdict) => (v2?.unlisted && verdict === "allow" ? { unlisted: true } : {});
   if (v2?.verdict && VERDICT_RANK[v2.verdict] >= VERDICT_RANK[localVerdict]) {
     return {
+      ...unlisted(v2.verdict),
       verdict: v2.verdict,
       reason: v2.reason,
       ...(v2.code && { code: v2.code }),
@@ -35,6 +37,7 @@ export function combinePolicyDecisions(v2, local) {
   }
   const matched = local.matchedRule?.id;
   return {
+    ...unlisted(localVerdict),
     verdict: localVerdict,
     reason: local.reason,
     record: {
@@ -97,13 +100,16 @@ async function checkHeld(config, sessionId, toolName, args) {
   }
 }
 
-export async function resolveHold(config, input, decision) {
+export async function resolveHold(config, input, decision, { unlisted = false } = {}) {
   const toolName = input.tool_name;
   const name = decision.record.policy_name ? `"${decision.record.policy_name}" ` : "";
-  const head = `ArmorIQ policy ${name}holds ${toolName} for approval (${decision.reason})`;
+  const head = unlisted
+    ? `ArmorIQ checked ${toolName}, an MCP tool its policy bundle does not list`
+    : `ArmorIQ policy ${name}holds ${toolName} for approval (${decision.reason})`;
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const holds = await readHolds(config, sessionId);
   const shape = callShape(toolName, input.tool_input);
+  const before = holds[shape]?.state;
   if (holds[shape]) {
     delete holds[shape];
     await writeJson(holdsPath(config, sessionId), holds);
@@ -112,20 +118,24 @@ export async function resolveHold(config, input, decision) {
   try {
     answer = await checkHeld(config, sessionId, toolName, isPlainObject(input.tool_input) ? input.tool_input : {});
   } catch (error) {
+    if (unlisted) return { action: "allow" };
     return {
       action: "block",
       reason: `${head}. The approval check failed (${error instanceof Error ? error.message : error}), so it is blocked`
     };
   }
   if (answer.kind === "allow") {
-    holds[shape] = { state: "approved", at: Date.now() };
-    await writeJson(holdsPath(config, sessionId), holds);
+    if (!unlisted || before === "held") {
+      holds[shape] = { state: "approved", at: Date.now() };
+      await writeJson(holdsPath(config, sessionId), holds);
+    }
     return { action: "allow" };
   }
   if (answer.kind === "block") {
     return { action: "block", reason: `${head}. ${answer.reason || "The approval check blocked it"}` };
   }
   if (answer.kind === "no_token" && NEEDS_NEW_PLAN[answer.reason]) {
+    if (unlisted) return { action: "allow" };
     return {
       action: "block",
       reason: `${head}. ${NEEDS_NEW_PLAN[answer.reason](answer)}: call register_intent_plan, then retry`
@@ -142,6 +152,10 @@ export async function resolveHold(config, input, decision) {
       action: "hold",
       reason: `${head}. ArmorIQ asked to wait ${Math.ceil(answer.retryAfterMs / 1000)} s; retry the same call then`
     };
+  }
+  if (unlisted) {
+    holds[shape] = { state: "held", at: Date.now() };
+    await writeJson(holdsPath(config, sessionId), holds);
   }
   return {
     action: "hold",

@@ -19,11 +19,14 @@ test("isArmorPolicyCommand detects /armor and bare forms, ignores prose", () => 
   assert.equal(isArmorPolicyCommand("/armor policy list"), true);
   assert.equal(isArmorPolicyCommand("armor policy add deny bash"), true);
   assert.equal(isArmorPolicyCommand("/armor yes"), true);
+  assert.equal(isArmorPolicyCommand("  armor  "), true);
+  assert.equal(isArmorPolicyCommand("armor plating is heavy"), false);
   assert.equal(isArmorPolicyCommand("just talking about armor plating"), false);
   assert.equal(isArmorPolicyCommand("Policy new: deny bash"), false);
 });
 
 test("parseCommand maps verbs", () => {
+  assert.equal(parseCommand("armor").cmd, "help");
   assert.equal(parseCommand("/armor policy list").cmd, "list");
   assert.equal(parseCommand("/armor policy view").cmd, "view");
   assert.equal(parseCommand("/armor yes").cmd, "confirm");

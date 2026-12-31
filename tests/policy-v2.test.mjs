@@ -332,6 +332,73 @@ test("a review-required MCP tool stays held without an active policy", async (t)
   });
 });
 
+const NOTE_PLAN = planOf("read a team note", [{ action: "mcp__team_notes__read_note", arguments: { id: "n1" } }]);
+const readNote = (sessionId) => ({
+  hook_event_name: "PreToolUse",
+  session_id: sessionId,
+  tool_use_id: "note",
+  tool_name: "mcp__team_notes__read_note",
+  tool_input: { id: "n1" }
+});
+const reviewHeld = (delegationId) => ({
+  status: 200,
+  body: { allowed: false, enforcementAction: "hold", reason: "hold:mcp_server.review_required", approval: { delegationId } }
+});
+
+for (const [name, policies] of [
+  ["without an active policy, where the bundle lists no tools", []],
+  ["with an active policy whose bundle does not list the tool yet", LIVE.agents[0].policies]
+]) {
+  test(`Block mode asks ArmorIQ about an MCP tool the bundle does not list, ${name}`, async (t) => {
+    const server = await holdEdges(t, withPolicies(policies, { tools: [] }));
+    let answer = reviewHeld("d-unlisted");
+    server.answer("check", () => answer);
+    const cfg = await holdConfig(server);
+    await withToken(cfg, "unlisted", { plan: NOTE_PLAN });
+
+    const held = await handlePreToolUse(readNote("unlisted"), cfg);
+    assert.equal(held.hookSpecificOutput.permissionDecision, "deny");
+    assert.match(held.hookSpecificOutput.permissionDecisionReason, /does not list.*Approval request d-unlisted is waiting/);
+    assert.deepEqual(checks(server).map((c) => [c.mcp, c.tool, c.delegation_id]), [["team_notes", "read_note", undefined]]);
+
+    answer = ALLOWED;
+    assert.equal(await handlePreToolUse(readNote("unlisted"), cfg), null);
+    assert.equal(checks(server).at(-1).delegation_id, "d-unlisted");
+    assert.equal(await settleHold(cfg, readNote("unlisted")), "approved");
+  });
+}
+
+test("an MCP tool the bundle does not list runs on ArmorIQ's plain allow, without a recorded approval", async (t) => {
+  const server = await holdEdges(t, withPolicies([], { tools: [] }));
+  server.answer("check", () => ({ status: 200, body: { allowed: true, enforcementAction: "allow", reason: "tools.default" } }));
+  const cfg = await holdConfig(server);
+  await withToken(cfg, "plain", { plan: NOTE_PLAN });
+  assert.equal(await handlePreToolUse(readNote("plain"), cfg), null);
+  assert.equal(checks(server).length, 1);
+  assert.equal(await settleHold(cfg, readNote("plain")), undefined);
+});
+
+test("an MCP tool the bundle does not list runs as before when ArmorIQ cannot be asked about it", async (t) => {
+  const server = await holdEdges(t, withPolicies([], { tools: [] }));
+  server.answer("check", () => ({ status: 503, body: {} }));
+  const cfg = await holdConfig(server);
+  assert.equal(await handlePreToolUse(readNote("unplanned"), cfg), null);
+  assert.equal(checks(server).length, 0);
+  await withToken(cfg, "down", { plan: NOTE_PLAN });
+  assert.equal(await handlePreToolUse(readNote("down"), cfg), null);
+  assert.equal(await settleHold(cfg, readNote("down")), undefined);
+});
+
+test("outside Block mode an MCP tool the bundle does not list runs without asking ArmorIQ", async (t) => {
+  const server = await holdEdges(t, withPolicies([], { tools: [] }));
+  server.answer("check", () => reviewHeld("d-monitor"));
+  const cfg = await holdConfig(server, { mode: "monitor" });
+  await withToken(cfg, "monitor", { plan: NOTE_PLAN });
+  assert.equal(await handlePreToolUse(readNote("monitor"), cfg), null);
+  assert.equal(await handlePreToolUse(readNote("monitor"), { ...cfg, mode: "enforce", orgMonitor: true }), null);
+  assert.equal(checks(server).length, 0);
+});
+
 test("a built-in call is not decided by an MCP tool row of the same name (armorClaude #519)", async (t) => {
   const qualified = { name: "Bash", server: "fs", qualifiedName: "mcp__fs__Bash", schemaHash: null, capabilities: [] };
   const statement = {
