@@ -265,6 +265,20 @@ function readingsOf(command) {
   return [...new Set([...readings, ...readings.map(withLists)])];
 }
 
+/** Thrown when a command would take too long to check. The caller has to refuse it. */
+export class TooComplexError extends Error {}
+
+// Characters read for one check. An ordinary command stays far below the limit.
+let charsRead = 0;
+const MAX_CHARS_READ = 100_000_000;
+// Splitting text into words costs more than resolving a path.
+const SPLIT_COST = 10;
+
+function spend(chars) {
+  charsRead += chars;
+  if (charsRead > MAX_CHARS_READ) throw new TooComplexError("too much to read");
+}
+
 // Stands for any text in a pattern: a group, or a list too long to write out.
 const ANY = "\x01";
 const MAX_LIST_WORDS = 1000;
@@ -327,16 +341,14 @@ function expandLists(items, lists = 0) {
   const list = items.includes("{") ? firstList(items) : null;
   if (!list) return [items.map(escapeBrace).join("")];
   if (lists > MAX_LISTS) {
-    charsRead = Infinity;
-    return [];
+    throw new TooComplexError("too many brace lists");
   }
   const { open, close, cuts, range } = list;
   const parts = range ?? cuts.flatMap((cut, i) => expandLists(items.slice(cut + 1, cuts[i + 1] ?? close), lists + 1));
   const before = items.slice(0, open).map(escapeBrace).join("");
   const after = expandLists(items.slice(close + 1), lists + 1);
   if (parts.length * after.length > MAX_LIST_WORDS) {
-    charsRead = Infinity;
-    return [];
+    throw new TooComplexError("too many brace lists");
   }
   return parts.flatMap((part) => after.map((rest) => before + part + rest));
 }
@@ -367,7 +379,7 @@ function withLists(command) {
     if (word.length) {
       text += expandLists(word).join(" ");
       inArguments = true;
-      charsRead += text.length > MAX_CHARS_READ ? Infinity : 0;
+      if (text.length > MAX_CHARS_READ) throw new TooComplexError("too many brace lists");
     }
     word = [];
   };
@@ -577,12 +589,6 @@ const SPECIAL = /[$`*?[\x01]/;
 // Kept for one check only, so a link that changes later is read again.
 let realPaths = new Map();
 
-// Characters read for one check. An ordinary command stays far below the limit, and a command over it is refused.
-let charsRead = 0;
-const MAX_CHARS_READ = 100_000_000;
-// Splitting text into words costs more than resolving a path.
-const SPLIT_COST = 10;
-
 /** The path without links, or null. An error for each missing folder would cost far more than asking first. */
 function existingPath(target) {
   if (!existsSync(target)) return null;
@@ -601,9 +607,7 @@ function realPath(target) {
   let current = target;
   let real = realPaths.get(current);
   while (real === undefined) {
-    // An error blocks the call, so no path goes unresolved.
-    charsRead += current.length;
-    if (charsRead > MAX_CHARS_READ) throw new Error("too many paths to check");
+    spend(current.length);
     real = existingPath(current) ?? undefined;
     if (real !== undefined) break;
     const parent = path.dirname(current);
@@ -620,7 +624,7 @@ function realPath(target) {
 
 function absoluteOf(word, base) {
   if (!base && !path.isAbsolute(word)) return null;
-  charsRead += word.length + (base?.length ?? 0);
+  spend(word.length + (base?.length ?? 0));
   return realPath(path.resolve(base ?? "/", word));
 }
 
@@ -789,7 +793,7 @@ function changeDir([name, ...args], { bases, seen, foldersLike }) {
   if (/^[-+]/.test(dir)) return [...seen, null];
   const all = bases.flatMap((base) => [resolveWord(dir, base), ...foldersLike(dir, base)]);
   // Each cd that may have failed doubles the folders, so from here on only those that exist are kept.
-  charsRead += all.length * MOVE_COST;
+  spend(all.length * MOVE_COST);
   const next = seen.length > MANY_BASES ? all.filter((folder, i) => i === 0 || !folder || existsSync(folder)) : all;
   // zsh: cd old new
   return swap === undefined ? next : [...next, ...bases.flatMap((base) => base?.replace(dir, swap) ?? [null, ...foldersLike("/**")])];
@@ -802,9 +806,19 @@ const MAX_BASES = 300;
 const MOVE_COST = 200;
 const union = (...lists) => [...new Set(lists.flat())];
 
-/** The files a command writes with an output option, such as `curl -o` or `sort --output=`. */
-const outputFiles = (cmd) =>
-  cmd.flatMap((word, i) => (/^(?:-[oO]|--out(?:put)?)$/.test(cmd[i - 1] ?? "") ? [word] : (/^--out(?:put)?=(.+)$/s.exec(word)?.slice(1) ?? [])));
+const OUTPUT_WORD = /^--out[a-z-]*(?:=(.*))?$/s;
+
+/** The files a command can write with an output option, such as `curl -so x`, `sort -ox` or `wget --output-document=x`. */
+function outputFiles(cmd) {
+  return cmd.flatMap((word, i) => {
+    const long = OUTPUT_WORD.exec(word);
+    if (long) return [long[1] ?? cmd[i + 1] ?? ""];
+    if (!/^-[a-zA-Z]/.test(word)) return [];
+    // In `-so` the o is an option. In `-ox` the file is joined to it. Each o can be that one.
+    const letters = /^-[a-zA-Z]*/.exec(word)[0];
+    return [...letters.matchAll(/o/gi)].map(({ index }) => word.slice(index + 1) || (cmd[i + 1] ?? ""));
+  });
+}
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
 
@@ -912,7 +926,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const names = (raw, bases) =>
     raw.split("=").some((part) => namedInUnknown(part, bases, "config.toml")) || inAnyFolder(raw, bases, namesOne);
   const namesOne = (word, base) => {
-    if (charsRead > MAX_CHARS_READ || namesLiterally(word)) return true;
+    if (namesLiterally(word)) return true;
     const expanded = expandHome(word);
     if (SPECIAL.test(expanded)) return Boolean(patternHits(expanded, base, resolvedProtected, false)) || mentions(word);
     return expanded.split("=").some((part) => {
@@ -926,7 +940,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     namedInUnknown(raw, bases) ||
     inAnyFolder(raw, bases, (word, base) => hitsOne(word, whole, base));
   const hitsOne = (word, whole, base) => {
-    if (word === null || charsRead > MAX_CHARS_READ) return true;
+    if (word === null) return true;
     const expanded = expandHome(word);
     if (SPECIAL.test(expanded))
       return patternHits(expanded, base, resolvedProtected, whole) || mentions(word);
@@ -946,9 +960,9 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     const patterns = read.names.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
     // From a folder that is not known, only a name that a protected file has counts.
     if (!isKnown) {
-      const canBeProtected = (parts) => [...protectedNames].some((name) => segmentMatches(parts, name.toLowerCase()));
-      if (args.some((arg) => /^(?:!|-not)$/.test(arg))) return patterns.length > 0;
-      return args.some((arg) => /^(?:-o|-or|,)$/.test(arg)) ? patterns.some(canBeProtected) : patterns.length > 0 && patterns.every(canBeProtected);
+      const known = [...protectedNames, ...basenames.all.filter((name) => name.includes("."))];
+      if (args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
+      return patterns.length > 0 && patterns.every((parts) => known.some((name) => segmentMatches(parts, name.toLowerCase())));
     }
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
     const met = metNames();
@@ -960,8 +974,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
 
 function writesOneOf(command, folders, check, depth) {
   const { namesLiterally, fragments, mentions, names, hits, findsProtected, foldersLike } = check;
-  charsRead += command.length * SPLIT_COST;
-  if (charsRead > MAX_CHARS_READ) return true;
+  spend(command.length * SPLIT_COST);
   const { tokens, complete } = readTokens(command);
   // bash runs the lines before one it cannot read, so what is readable is still checked.
   if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
@@ -1005,9 +1018,8 @@ function writesOneOf(command, folders, check, depth) {
       const moves = movesAsUsual && after !== "|" && argv.slice(0, argv.indexOf(cmd[0])).every((word) => word !== "!" && !STAYS.has(path.basename(word)));
       bases = sure && moves ? union(next) : union(next, bases);
       // A shell can work in a folder this deep, but its paths cannot be resolved here.
-      if (seen.length > MAX_BASES || seen.some((folder) => folder?.length > PATH_MAX)) return true;
+      if (seen.length > MAX_BASES || seen.some((folder) => folder?.length > PATH_MAX)) throw new TooComplexError("too many folders");
     }
-    if (charsRead > MAX_CHARS_READ) return true;
     if (name === "find" && findsProtected(cmd.slice(1), bases)) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, bases))) return true;
@@ -1030,8 +1042,7 @@ export function invokesPolicyAdmin(command) {
 }
 
 function runsPolicyAdmin(command, depth) {
-  charsRead += command.length * SPLIT_COST;
-  if (charsRead > MAX_CHARS_READ) return true;
+  spend(command.length * SPLIT_COST);
   const { tokens, complete } = readTokens(command);
   if (!complete && POLICY_ADMIN.test(command)) return true;
   const named = wordsOf(tokens).flatMap(endings).some((w) => POLICY_ADMIN.test(w));

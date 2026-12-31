@@ -37,7 +37,7 @@ import {
   rememberWouldBe,
   takeWouldBe
 } from "./org-mode.mjs";
-import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
+import { TooComplexError, invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
 import { dropOldPlan, keeperBlockReason, keeperProblem } from "./session-store.mjs";
 import { queueRevoke } from "./keeper-session.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
@@ -171,8 +171,10 @@ function commandTooLongReason(toolName, toolInput) {
 function protectedWriteReason(norm, toolInput, cwd, config) {
   try {
     return findProtectedWrite(norm, toolInput, cwd, config);
-  } catch {
-    return "ArmorCodex: this call could not be checked for changes to ArmorCodex's own files. Write it in a simpler way.";
+  } catch (error) {
+    if (error instanceof TooComplexError) return "ArmorCodex: this command is too long or complex to check. Split it into smaller commands.";
+    process.stderr.write(`[armorcodex] shell check failed: ${error?.stack ?? error}\n`);
+    return "ArmorCodex: the check of this call failed, so it is blocked. The error is in the hook's log.";
   }
 }
 

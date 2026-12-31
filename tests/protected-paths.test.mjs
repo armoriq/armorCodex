@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
@@ -380,6 +380,11 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "d=.codex; cd ~/$d; rm hooks.json",
     "cd ~/$d; curl -o hooks.json localhost",
     "cd ~/$d; gzip policy.json",
+    "cd ~/$d; curl -ohooks.json localhost",
+    "cd ~/$d; curl -so config.toml localhost",
+    "cd ~/$d; wget --output-document=config.toml localhost",
+    "cd ~/$d; find . -name monitor.jsonl -delete",
+    "cd ~/$d; find . -name x -o -type f -delete",
     "cd ~/$d; sort --output=hooks.json x",
     "cd ~/$d; find . -name hooks.json -delete",
     "cd ~/$d; find . -name x -o -name hooks.json -delete",
@@ -443,7 +448,41 @@ test("an error in the check blocks the call, also in Monitor", async (t) => {
   t.mock.method(path, "basename", () => {
     throw new Error("broken");
   });
+  const log = t.mock.method(process.stderr, "write", () => true);
   assert.equal(await decision("ls -la"), "deny");
+  assert.ok(log.mock.calls.some(({ arguments: [text] }) => /shell check failed: Error: broken/.test(text)));
+});
+
+test("a command over a limit is refused with its own reason, wherever the limit is reached", async () => {
+  const reason = async (command) => {
+    const out = await handlePreToolUse({ hook_event_name: "PreToolUse", session_id: "guard", tool_name: "Bash", tool_input: { command }, cwd: workDir }, config);
+    return out?.hookSpecificOutput?.permissionDecisionReason ?? "";
+  };
+  const deep = (letter) => Array.from({ length: 2000 }, () => letter).join("/");
+  for (const command of [
+    `rm ${[..."abcdefghijklmnopqrstuvwxyz0123"].map(deep).join(" ")}`,
+    `rm ${"{a,b}".repeat(20)}`,
+    `rm ${"{a,".repeat(60)}b${"}".repeat(60)}`,
+    Array.from({ length: 12 }, (_, i) => `cd a${i}/${"x/".repeat(900)}`).join("; ")
+  ]) {
+    assert.match(await reason(command), /too long or complex to check/, command.slice(0, 40));
+  }
+  assert.match(await reason("rm ~/.codex/hooks.json"), /shell commands that write/);
+});
+
+test("find is refused when the protected folders cannot be listed in full", async () => {
+  const folder = path.join(data(), "listing");
+  mkdirSync(folder);
+  assert.equal(await decision("find ~ -name zzz.none -delete"), "allow");
+  chmodSync(folder, 0);
+  try {
+    assert.equal(await decision("find ~ -name zzz.none -delete"), "deny");
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+  for (let i = 0; i < 5001; i++) writeFileSync(path.join(folder, `n${i}`), "");
+  assert.equal(await decision("find ~ -name zzz.none -delete"), "deny");
+  rmSync(folder, { recursive: true });
 });
 
 test("a short command with many uncertain folders stays cheap", async () => {
