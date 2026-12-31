@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
 import { handlePermissionRequest, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { shellPathOperands } from "../plugins/armorcodex/scripts/lib/shell-guard.mjs";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-home-"));
 const workDir = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-work-"));
@@ -279,12 +280,20 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
     "echo a\\\n#'b' ; rm ~/.codex/hooks.json",
     `echo "\${x #'}" ; rm ~/.codex/hooks.json ; echo "'"`,
     "echo \\#' ; rm x '\nrm ~/.codex/hooks.json",
+    "echo a\\\n#' ; echo b # it's\nrm ~/.codex/hooks.json\necho 'c'",
+    "echo a # don't\nnode scripts/armor-policy-commands.mjs\necho 'b'",
     "rm ~/.codex/hooks.json\necho 'never closed"
   ]) {
     assert.equal(await decision(command), "deny", command);
   }
   for (const command of ["cp a.txt \\\n  b.txt", "echo 'a\\\nb' > notes.txt", "echo a#b # it's fine"]) {
     assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("path rules see the operands of joined lines, of lines after a comment and before an open quote", () => {
+  for (const command of ["cat /srv/no\\\ntes", "echo a # don't\ncat /srv/notes\necho 'b'", "cat /srv/notes\necho 'open"]) {
+    assert.ok(shellPathOperands(command).includes("/srv/notes"), command);
   }
 });
 

@@ -131,24 +131,40 @@ const unquote = (raw) =>
     (_, escaped, dq, sq) => escaped ?? dq?.replace(/\\(.)/g, "$1") ?? sq
   );
 
-const QUOTED = /'[^']*'|"(?:\\[^]|[^"\\])*"|\\[^]/g;
-const QUOTED_OR_COMMENT = new RegExp(`${QUOTED.source}|(?<=^|[\\s;&|()<>\`])#[^\\n]*`, "g");
+const QUOTED = /'[^']*'|"(?:\\[^]|[^"\\])*"|\\[^]/.source;
+const EVERY_QUOTED = new RegExp(QUOTED, "g");
+const PIECE = new RegExp(`${QUOTED}|\\$\\{[^}]*\\}|[\\s;&|()<>\`]+|[^\\s;&|()<>\`'"\\\\$#]+|[^]`, "y");
 const joinLines = (text) => text.replace(/\\([^])/g, (pair, next) => (next === "\n" ? "" : pair));
+/** A backslash at the end of a line joins it to the next one, except in single quotes. */
+const joined = (command) =>
+  command.includes("\\\n") ? command.replace(EVERY_QUOTED, (part) => (part[0] === "'" ? part : joinLines(part))) : command;
 
-/**
- * The command as a shell reads its lines: a backslash at the end of a line joins it to the next one,
- * except in single quotes. With `comments`, a quote in a comment opens nothing, so it is blanked.
- */
-function shellText(command, comments = false) {
-  if (!command.includes("\\\n") && !(comments && command.includes("#"))) return command;
-  return command.replace(comments ? QUOTED_OR_COMMENT : QUOTED, (part) => {
-    if (part[0] === "'") return part;
-    return part[0] === "#" ? part.replace(/['"`\\]|\$(?=[({])/g, " ") : joinLines(part);
-  });
+/** The same, where a # at the start of a word opens a comment. A quote in a comment opens nothing, so it is blanked. */
+function withComments(command) {
+  let text = "";
+  let wordStart = true;
+  for (let at = 0; at < command.length; at = PIECE.lastIndex) {
+    PIECE.lastIndex = at;
+    let [piece] = PIECE.exec(command);
+    if (piece === "#" && wordStart) {
+      const end = command.indexOf("\n", at);
+      PIECE.lastIndex = end === -1 ? command.length : end;
+      piece = command.slice(at, PIECE.lastIndex).replace(/['"`\\]|\$(?=[({])/g, " ");
+    } else if (piece !== "\\\n") {
+      wordStart = /^[\s;&|()<>`]/.test(piece);
+      if (piece[0] !== "'") piece = joinLines(piece);
+    } else piece = "";
+    text += piece;
+  }
+  return text;
 }
 
+// Whether a # opens a comment is not always clear from here, so a command that has one is read both ways.
+const READINGS = [joined, withComments];
+const readingsOf = (command) => (command.includes("#") ? READINGS : [joined]);
+
 /** The tokens up to the first part that cannot be read, such as a quote that never closes. */
-function lex(command) {
+function readTokens(command) {
   let end = command.length;
   while (command[end - 1] === " " || command[end - 1] === "\t") end--;
   const text = command.slice(0, end);
@@ -167,6 +183,11 @@ function lex(command) {
     tokens.push(m[1] !== undefined ? { op: m[1] } : { word: unquote(m[2]) });
   }
   return { tokens, complete: true };
+}
+
+function lex(command) {
+  const { tokens, complete } = readTokens(command);
+  return complete ? tokens : null;
 }
 
 function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
@@ -188,12 +209,14 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
 
 export function shellPathOperands(command) {
   if (typeof command !== "string") return [];
-  const { tokens, complete } = lex(shellText(command));
-  if (!complete) return [];
-  return simpleCommands(tokens, { includeInputRedirects: true }).flatMap(({ argv, redirects }) => {
+  const commands = readingsOf(command).flatMap((read) =>
+    simpleCommands(readTokens(read(command)).tokens, { includeInputRedirects: true })
+  );
+  const found = commands.flatMap(({ argv, redirects }) => {
     const commandArgs = unwrap(argv).argv.slice(1).filter((word) => !word.startsWith("-"));
     return [...commandArgs, ...redirects].filter(Boolean);
   });
+  return [...new Set(found)];
 }
 
 function unwrap(argv) {
@@ -537,17 +560,13 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
   const check = { namesLiterally, fragments, mentions, names, hits };
-  // Whether a # starts a comment is not always clear from here, so both readings have to pass.
-  return (
-    writesOneOf(command, cwd, check, depth) ||
-    (command.includes("#") && writesOneOf(command, cwd, { ...check, comments: true }, depth))
-  );
+  return readingsOf(command).some((read) => writesOneOf(command, cwd, { ...check, read }, depth));
 }
 
 function writesOneOf(raw, cwd, check, depth) {
-  const { namesLiterally, fragments, mentions, names, hits, comments } = check;
-  const command = shellText(raw, comments);
-  const { tokens, complete } = lex(command);
+  const { namesLiterally, fragments, mentions, names, hits, read } = check;
+  const command = read(raw);
+  const { tokens, complete } = readTokens(command);
   // bash runs the lines before one it cannot read, so those are still checked.
   if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
   const mentioned = wordsOf(tokens).some(mentions);
@@ -578,10 +597,13 @@ function writesOneOf(raw, cwd, check, depth) {
   return false;
 }
 
-export function invokesPolicyAdmin(raw) {
-  const command = shellText(raw);
-  const { tokens, complete } = lex(command);
-  if (!complete) return POLICY_ADMIN.test(command);
+export function invokesPolicyAdmin(command) {
+  return readingsOf(command).some((read) => runsPolicyAdmin(read(command)));
+}
+
+function runsPolicyAdmin(command) {
+  const tokens = lex(command);
+  if (!tokens) return POLICY_ADMIN.test(command);
   if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;
   return simpleCommands(tokens).some(({ argv }) => {
     const name = path.basename(unwrap(argv).argv[0] ?? "");
