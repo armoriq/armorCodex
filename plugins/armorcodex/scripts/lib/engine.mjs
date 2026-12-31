@@ -37,7 +37,7 @@ import {
   rememberWouldBe,
   takeWouldBe
 } from "./org-mode.mjs";
-import { invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
+import { TooComplexError, invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
 import { dropOldPlan, keeperBlockReason, keeperProblem } from "./session-store.mjs";
 import { queueRevoke } from "./keeper-session.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
@@ -167,7 +167,18 @@ function commandTooLongReason(toolName, toolInput) {
   return `ArmorCodex: this command is longer than ${MAX_COMMAND_CHARS} characters, so it cannot be checked. Write the content to a file with apply_patch, then run a short command on it.`;
 }
 
+/** An error in the check blocks the call in every mode, because Monitor lets a call run after an internal error. */
 function protectedWriteReason(norm, toolInput, cwd, config) {
+  try {
+    return findProtectedWrite(norm, toolInput, cwd, config);
+  } catch (error) {
+    if (error instanceof TooComplexError) return "ArmorCodex: this command is too long or complex to check. Split it into smaller commands.";
+    process.stderr.write(`[armorcodex] shell check failed: ${error?.stack ?? error}\n`);
+    return "ArmorCodex: the check of this call failed, so it is blocked. The error is in the hook's log.";
+  }
+}
+
+function findProtectedWrite(norm, toolInput, cwd, config) {
   const protectedPaths = [
     config.dataDir,
     config.policyFile,
