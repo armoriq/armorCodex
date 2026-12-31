@@ -378,6 +378,9 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "cd nope\ncd ../.codex\nrm hooks.json",
     "cd qzwork .codex; rm hooks.json",
     "d=.codex; cd ~/$d; rm hooks.json",
+    "cd ~/$d; curl -o hooks.json localhost",
+    "cd ~/$d; sort --output=hooks.json x",
+    "cd ~/$d; find . -name hooks.json -delete",
     "cd $(echo ~/.codex) && rm ./hooks.json",
 
     "cd ~/.cod*x; rm hooks.json",
@@ -416,6 +419,7 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "(cd sub && npm ci); npm test $X",
     "(cd ~/.codex && ls); rm hooks.json",
     'cd "$X" && rm -rf dist *.log && touch notes.txt',
+    'cd "$X" && git add config.toml && find . -name "*.pyc" -delete',
     Array.from({ length: 15 }, (_, i) => `(cd pkg${i} && npm ci)`).join("\n"),
     Array.from({ length: 15 }, (_, i) => `cd pkg${i}\nnpm ci\ncd ..`).join("\n"),
     "cd a\nnpm test\ncd ../b\nnpm test\ncd ../c\nnpm test\ncd ../d\nrm -rf dist",
@@ -444,6 +448,15 @@ test("a short command with many uncertain folders stays cheap", async () => {
   await decision(command);
   assert.ok(performance.now() - started < 5000, `${Math.round(performance.now() - started)} ms`);
   assert.ok(process.memoryUsage().heapUsed - before < 300e6);
+});
+
+test("a patch with very many deep paths does not hide a link to a protected file", async () => {
+  const link = path.join(workDir, "patch-link");
+  symlinkSync(path.join(data(), "policy.json"), link);
+  const header = (file) => `*** Update File: ${file}`;
+  const deep = Array.from({ length: 200 }, (_, i) => header(`${workDir}/${Array.from({ length: 900 }, () => `d${i}`).join("/")}`));
+  assert.equal(await toolDecision("apply_patch", patch(header(link))), "deny");
+  assert.equal(await toolDecision("apply_patch", patch([...deep, header(link)].join("\n"))), "deny");
 });
 
 test("a test in double brackets is only read", async () => {

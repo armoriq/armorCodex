@@ -601,9 +601,9 @@ function realPath(target) {
   let current = target;
   let real = realPaths.get(current);
   while (real === undefined) {
-    // The caller refuses a command that is over the limit.
+    // An error blocks the call, so no path goes unresolved.
     charsRead += current.length;
-    if (charsRead > MAX_CHARS_READ) return target;
+    if (charsRead > MAX_CHARS_READ) throw new Error("too many paths to check");
     real = existingPath(current) ?? undefined;
     if (real !== undefined) break;
     const parent = path.dirname(current);
@@ -835,6 +835,7 @@ const isUnder = (target, protectedPath) =>
 /** Whether any of these paths is, or is inside, a protected one. */
 export function isProtectedPath(targets, protectedPaths) {
   realPaths = new Map();
+  charsRead = 0;
   const resolved = protectedPaths.map((p) => realPath(path.resolve(p)));
   return targets.some((target) => {
     const real = realPath(path.resolve(target));
@@ -897,7 +898,14 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
       const folders = /^[^/]*[$`]/.test(expandHome(word)) ? bases.slice(0, 1) : bases;
       return folders.some((base) => matches(word, base));
     });
-  const names = (raw, bases) => inAnyFolder(raw, bases, namesOne);
+  // In a folder that is not known, a protected file is known by its name only.
+  const namedInUnknown = (word, bases, but) => {
+    const name = word?.replace(/^(?:\.\/+)+/, "");
+    return bases.includes(null) && name !== but && protectedNames.has(name);
+  };
+  // Many projects have a config.toml, so for a command that may only read it the name is not enough.
+  const names = (raw, bases) =>
+    raw.split("=").some((part) => namedInUnknown(part, bases, "config.toml")) || inAnyFolder(raw, bases, namesOne);
   const namesOne = (word, base) => {
     if (charsRead > MAX_CHARS_READ || namesLiterally(word)) return true;
     const expanded = expandHome(word);
@@ -910,8 +918,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     });
   };
   const hits = ({ word: raw, whole }, bases) =>
-    // In a folder that is not known, a protected file is known by its name only.
-    (bases.includes(null) && protectedNames.has(raw?.replace(/^(?:\.\/+)+/, ""))) ||
+    namedInUnknown(raw, bases) ||
     inAnyFolder(raw, bases, (word, base) => hitsOne(word, whole, base));
   const hitsOne = (word, whole, base) => {
     if (word === null || charsRead > MAX_CHARS_READ) return true;
@@ -928,9 +935,12 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     if (!args.some((arg) => FIND_ACTION.test(arg))) return false;
     const read = readFind(args);
     if (!read) return true;
-    if (!read.starts.some((word) => hits({ word, whole: true }, bases))) return false;
+    const isKnown = read.starts.some((word) => hits({ word, whole: true }, bases));
+    if (!isKnown && !(bases.includes(null) && read.starts.some((word) => !path.isAbsolute(expandHome(word))))) return false;
     // A value the shell fills in, find unescapes or a class can be any name.
     const patterns = read.names.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
+    // From a folder that is not known, only a name that a protected file has counts.
+    if (!isKnown) return patterns.length > 0 && patterns.every((parts) => [...protectedNames].some((name) => segmentMatches(parts, name.toLowerCase())));
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
     const met = metNames();
     return patterns.every((parts) => !met || met.some((name) => segmentMatches(parts, name.toLowerCase())));
