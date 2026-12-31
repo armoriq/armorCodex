@@ -504,6 +504,37 @@ test("a patch with very many deep paths does not hide a link to a protected file
   assert.equal(await toolDecision("apply_patch", patch([...deep, header(link)].join("\n"))), "deny");
 });
 
+test("a download that takes its name from the address is checked", async () => {
+  for (const command of [
+    "cd ~/.codex && curl -O https://localhost/hooks.json",
+    "cd ~/.codex && curl -fsSLO 'localhost/a/hooks.json?x=1#y'",
+    "cd ~/.codex && curl --remote-name-all https://localhost/a https://localhost/config.toml",
+    "cd ~/.codex && curl -OJ https://localhost/x",
+    "cd ~/.codex && curl -O 'https://localhost/{hooks,x}.json'",
+    "curl -O --output-dir ~/.codex https://localhost/hooks.json",
+    "cd ~/.codex; wget https://localhost/hooks.json",
+    "cd ~/.codex; wget -q https://localhost/%68ooks.json",
+    "wget -P ~/.codex https://localhost/hooks.json",
+    "wget -qP~/.codex https://localhost/hooks.json",
+    "wget --directory-prefix=$HOME/.codex https://localhost/hooks.json",
+    "cd ~/.codex; wget -i list.txt",
+    "d=.codex; cd ~/$d; curl -s4o config.toml localhost",
+    "d=.codex; cd ~/$d; curl -#o config.toml localhost"
+  ]) {
+    assert.equal(await decision(command), "deny", command);
+  }
+  for (const command of [
+    "curl -O https://localhost/hooks.json",
+    "wget https://localhost/config.toml",
+    "cd ~/.codex && curl -s https://localhost/hooks.json",
+    "cd ~/.codex && curl -O https://localhost/notes.txt",
+    "wget -r -P build https://localhost/x",
+    "curl -fsSL https://localhost/install.sh -o install.sh"
+  ]) {
+    assert.equal(await decision(command), "allow", command);
+  }
+});
+
 test("a test in double brackets is only read", async () => {
   assert.equal(await toolDecision("Bash", { command: "[[ $1 =~ (start|stop) ]] && npm start" }, home), "allow");
 });

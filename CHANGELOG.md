@@ -23,6 +23,7 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 - The shell check takes bounded time. A command over 131,072 characters is refused with a reason.
 - The shell check reads patterns, quotes, joined lines, comments and here-documents the way bash and zsh do. Policy rules on a Bash command read joined lines too.
 - The shell check reads brace lists and groups as the shells expand them, and keeps the earlier folder in the check when a `cd` may not have worked.
+- The shell check knows the files that `curl -O` and `wget` name after the address they load.
 - The installer sets `onFailure: "block"` on the PreToolUse and PermissionRequest hooks. Codex versions without that setting ignore it. If the hook cannot start, for example because `node` is missing, Codex refuses calls until it can.
 - A policy file with a rule that cannot be read denies tool calls and says why.
 

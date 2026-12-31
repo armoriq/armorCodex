@@ -813,11 +813,37 @@ function outputFiles(cmd) {
   return cmd.flatMap((word, i) => {
     const long = OUTPUT_WORD.exec(word);
     if (long) return [long[1] ?? cmd[i + 1] ?? ""];
-    if (!/^-[a-zA-Z]/.test(word)) return [];
+    if (!/^-[^-]/.test(word)) return [];
     // In `-so` the o is an option. In `-ox` the file is joined to it. Each o can be that one.
-    const letters = /^-[a-zA-Z]*/.exec(word)[0];
-    return [...letters.matchAll(/o/gi)].map(({ index }) => word.slice(index + 1) || (cmd[i + 1] ?? ""));
+    return [...word.matchAll(/o/gi)].map(({ index }) => word.slice(index + 1) || (cmd[i + 1] ?? ""));
   });
+}
+
+const DOWNLOADS = {
+  curl: {
+    named: /^-[^-]*O|^--remote-name/,
+    // The server or a list decides the name.
+    open: /^-[^-]*J|^--remote-header-name$/,
+    folder: /^--output-dir(?:=(.*))?$/s
+  },
+  wget: {
+    named: /^/,
+    open: /^-[^-]*[irm]|^--(?:input-file|recursive|mirror|content-disposition|trust-server-names)/,
+    folder: /^(?:-[^-P]*P|--directory-prefix(?:=|$))(.*)$/s
+  }
+};
+
+/** The files curl and wget name after the address they load. */
+function downloads([name, ...args]) {
+  const tool = DOWNLOADS[path.basename(name ?? "")];
+  if (!tool || !args.some((arg) => tool.named.test(arg))) return [];
+  const at = args.findIndex((arg) => tool.folder.test(arg));
+  const folder = at === -1 ? "." : tool.folder.exec(args[at])[1] || (args[at + 1] ?? ".");
+  const files = args
+    .filter((arg) => !arg.startsWith("-"))
+    // A name with a list, a class or a % code can come out as another one.
+    .map((address) => path.basename(address.replace(/[?#].*$/s, "")).replace(/^.*[{}[\]%].*$/s, "*"));
+  return [...files, ...(args.some((arg) => tool.open.test(arg)) ? ["*"] : [])].map((file) => `${folder}/${file}`);
 }
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
@@ -1023,7 +1049,7 @@ function writesOneOf(command, folders, check, depth) {
     if (name === "find" && findsProtected(cmd.slice(1), bases)) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, bases))) return true;
-    if (!READ_ONLY.has(name) && exact(outputFiles(cmd)).some((w) => hits(w, bases))) return true;
+    if (!READ_ONLY.has(name) && exact([...outputFiles(cmd), ...downloads(cmd)]).some((w) => hits(w, bases))) return true;
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, bases))) return true;
     if (
       depth < MAX_DEPTH &&
