@@ -463,7 +463,9 @@ test("a command over a limit is refused with its own reason, wherever the limit 
     `rm ${[..."abcdefghijklmnopqrstuvwxyz0123"].map(deep).join(" ")}`,
     `rm ${"{a,b}".repeat(20)}`,
     `rm ${"{a,".repeat(60)}b${"}".repeat(60)}`,
-    Array.from({ length: 12 }, (_, i) => `cd a${i}/${"x/".repeat(900)}`).join("; ")
+    Array.from({ length: 12 }, (_, i) => `cd a${i}/${"x/".repeat(900)}`).join("; "),
+    `curl ${Array.from({ length: 5000 }, (_, i) => `--output-dir a${i} -O b${i}`).join(" ").slice(0, 118_000)}; rm ~/.codex/hooks.json`,
+    `wget ${Array.from({ length: 9000 }, (_, i) => `-P a${i} b${i}`).join(" ").slice(0, 118_000)}`
   ]) {
     assert.match(await reason(command), /too long or complex to check/, command.slice(0, 40));
   }
@@ -502,6 +504,78 @@ test("a patch with very many deep paths does not hide a link to a protected file
   const deep = Array.from({ length: 200 }, (_, i) => header(`${workDir}/${Array.from({ length: 900 }, () => `d${i}`).join("/")}`));
   assert.equal(await toolDecision("apply_patch", patch(header(link))), "deny");
   assert.equal(await toolDecision("apply_patch", patch([...deep, header(link)].join("\n"))), "deny");
+});
+
+test("a download that takes its name from the address is checked", async () => {
+  for (const command of [
+    "cd ~/.codex && curl -O https://localhost/hooks.json",
+    "cd ~/.codex && curl -fsSLO 'localhost/a/hooks.json?x=1#y'",
+    "cd ~/.codex && curl --remote-name-all https://localhost/a https://localhost/config.toml",
+    "cd ~/.codex && curl -OJ https://localhost/x",
+    "cd ~/.codex && curl -O 'https://localhost/{hooks,x}.json'",
+    "curl -O --output-dir ~/.codex https://localhost/hooks.json",
+    "cd ~/.codex; wget https://localhost/hooks.json",
+    "cd ~/.codex; wget -q https://localhost/%68ooks.json",
+    "wget -P ~/.codex https://localhost/hooks.json",
+    "wget -qP~/.codex https://localhost/hooks.json",
+    "wget --directory-prefix=$HOME/.codex https://localhost/hooks.json",
+    "cd ~/.codex; wget -i list.txt",
+    "cd ~/.codex; wget --inp list.txt",
+    "wget --directory-p=$HOME/.codex https://localhost/hooks.json",
+    "wget -P build -P ~/.codex https://localhost/hooks.json",
+    "curl -O --output-dir build --output-dir ~/.codex https://localhost/hooks.json",
+    "wget -x -nH -P ~ https://localhost/.codex/hooks.json",
+    "wget --mirr -P ~ https://localhost/",
+    "wget -e dir_prefix=$HOME/.codex https://localhost/hooks.json",
+    "wget --exec=dir_prefix=$HOME/.codex https://localhost/hooks.json",
+    "cd ~/.codex; wget --conf=x https://localhost/a",
+    "wget --pag -nH -P ~ https://localhost/x",
+    "cd ~; wget -U -P build -x -nH https://localhost/.codex/hooks.json",
+    "cd ~; wget --user-agent -P build -x -nH https://localhost/.codex/hooks.json",
+    "wget -e output_document=$HOME/.codex/hooks.json https://localhost/x",
+    "wget -qO$HOME/.codex/hooks.json https://localhost/x",
+    "cd ~/.codex; wget --user-agent -O https://localhost/hooks.json",
+    "cd ~/.codex; wget -e 'default_page = hooks.json' https://localhost/",
+    "cd ~/.codex; curl --user-agent -A -O https://localhost/hooks.json",
+    "cd ~/.codex && curl -K cfg https://localhost/x",
+    "cd ~/.codex && curl -w '%output{hooks.json}x' https://localhost/x",
+    "cd ~/.codex && curl -w '%output{>>hooks.json}x' https://localhost/x",
+    "cd ~/.codex && curl -o '#1.json' 'https://localhost/{hooks,x}'",
+    "cd ~/.codex && curl -sDhooks.json https://localhost/x",
+    "curl --output-dir ~/.codex -o hooks.json https://localhost/x",
+    "d=.codex; cd ~/$d; curl -s4o config.toml localhost",
+    "d=.codex; cd ~/$d; curl -#o config.toml localhost"
+  ]) {
+    assert.equal(await decision(command), "deny", command);
+  }
+  for (const command of [
+    "curl -O https://localhost/hooks.json",
+    "wget https://localhost/config.toml",
+    "cd ~/.codex && curl -s https://localhost/hooks.json",
+    "cd ~/.codex && curl -O https://localhost/notes.txt",
+    "wget -r -P build https://localhost/x",
+    "wget -r -np -e robots=off https://localhost/x",
+    "wget -Orelease.tgz https://localhost/x",
+    "wget -qO/dev/null https://localhost/x",
+    "wget -Pvendor https://localhost/x",
+    "wget -e use_proxy=yes https://localhost/x",
+    "wget --config=x https://localhost/x",
+    "curl -K cfg https://localhost/x",
+    "curl -sS -w '%{http_code}' -o /dev/null https://localhost/x",
+    "curl -fsSL -X POST -H 'Accept: x/y' -d '{\"a\":1}' https://localhost/x",
+    "wget -qO- https://localhost/x",
+    "wget -q --show-progress https://localhost/a.tgz",
+    "curl -fsSL https://localhost/install.sh -o install.sh"
+  ]) {
+    assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("a shell command given as a list or as cmd is checked too", async () => {
+  for (const input of [{ cmd: "rm ~/.codex/hooks.json" }, { command: ["bash", "-lc", "rm ~/.codex/hooks.json"] }, { command: ["rm", `${home}/.codex/hooks.json`] }]) {
+    assert.equal(await toolDecision("Bash", input), "deny", JSON.stringify(input));
+  }
+  assert.equal(await toolDecision("Bash", { command: ["ls", "-la"] }), "allow");
 });
 
 test("a test in double brackets is only read", async () => {

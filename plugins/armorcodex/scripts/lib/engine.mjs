@@ -162,8 +162,15 @@ function hostPaths() {
 // Linux refuses a longer single argument (MAX_ARG_STRLEN), so such a command could not run there.
 const MAX_COMMAND_CHARS = 131_072;
 
+/** The command of a shell call. Codex sends a string in `command`. A list or `cmd` is read too, as the policy does. */
+function shellCommand(toolInput) {
+  const command = toolInput?.command ?? toolInput?.cmd;
+  if (Array.isArray(command)) return command.map((word) => `'${String(word).replace(/'/g, "'\\''")}'`).join(" ");
+  return typeof command === "string" ? command : "";
+}
+
 function commandTooLongReason(toolName, toolInput) {
-  if (normalizeToolName(toolName) !== "bash" || !(toolInput?.command?.length > MAX_COMMAND_CHARS)) return "";
+  if (normalizeToolName(toolName) !== "bash" || !(shellCommand(toolInput).length > MAX_COMMAND_CHARS)) return "";
   return `ArmorCodex: this command is longer than ${MAX_COMMAND_CHARS} characters, so it cannot be checked. Write the content to a file with apply_patch, then run a short command on it.`;
 }
 
@@ -187,7 +194,7 @@ function findProtectedWrite(norm, toolInput, cwd, config) {
   ].filter((entry) => typeof entry === "string" && entry);
   const exactPaths = hostPaths();
   if (norm === "bash") {
-    const command = typeof toolInput?.command === "string" ? toolInput.command : "";
+    const command = shellCommand(toolInput);
     if (invokesPolicyAdmin(command)) {
       return "ArmorCodex: policy management is human-only. Type `armor policy` at the Codex prompt.";
     }
