@@ -463,7 +463,9 @@ test("a command over a limit is refused with its own reason, wherever the limit 
     `rm ${[..."abcdefghijklmnopqrstuvwxyz0123"].map(deep).join(" ")}`,
     `rm ${"{a,b}".repeat(20)}`,
     `rm ${"{a,".repeat(60)}b${"}".repeat(60)}`,
-    Array.from({ length: 12 }, (_, i) => `cd a${i}/${"x/".repeat(900)}`).join("; ")
+    Array.from({ length: 12 }, (_, i) => `cd a${i}/${"x/".repeat(900)}`).join("; "),
+    `curl ${Array.from({ length: 5000 }, (_, i) => `--output-dir a${i} -O b${i}`).join(" ").slice(0, 118_000)}; rm ~/.codex/hooks.json`,
+    `wget ${Array.from({ length: 9000 }, (_, i) => `-P a${i} b${i}`).join(" ").slice(0, 118_000)}`
   ]) {
     assert.match(await reason(command), /too long or complex to check/, command.slice(0, 40));
   }
@@ -532,6 +534,9 @@ test("a download that takes its name from the address is checked", async () => {
     "cd ~; wget --user-agent -P build -x -nH https://localhost/.codex/hooks.json",
     "wget -e output_document=$HOME/.codex/hooks.json https://localhost/x",
     "wget -qO$HOME/.codex/hooks.json https://localhost/x",
+    "cd ~/.codex; wget --user-agent -O https://localhost/hooks.json",
+    "cd ~/.codex; wget -e 'default_page = hooks.json' https://localhost/",
+    "cd ~/.codex; curl --user-agent -A -O https://localhost/hooks.json",
     "cd ~/.codex && curl -K cfg https://localhost/x",
     "cd ~/.codex && curl -w '%output{hooks.json}x' https://localhost/x",
     "cd ~/.codex && curl -w '%output{>>hooks.json}x' https://localhost/x",
