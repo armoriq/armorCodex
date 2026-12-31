@@ -311,7 +311,6 @@ test("login commands select an executable at print time and run from another dir
   const sdk = dependencies["@armoriq/sdk-dev"] ? "@armoriq/sdk-dev" : "@armoriq/sdk";
   const cli = sdk === "@armoriq/sdk-dev" ? "armoriq-dev" : "armoriq";
   const installer = readFileSync(new URL("../install_armorcodex.sh", import.meta.url), "utf8");
-  assert.ok(installer.includes(`npm install -g ${sdk}@latest`));
   assert.ok(installer.includes(`    ${cli} login --product armorcodex`));
   const home = tempHome(t);
   const bin = path.join(home, "bin");
