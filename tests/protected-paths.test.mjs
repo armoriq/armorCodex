@@ -378,7 +378,12 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "cd s*b; rm ../../.codex/hooks.json",
     "find ~ -name hooks.json -delete",
     "find .. -type f -delete",
-    "cp -r /tmp/.codex ~"
+    "find ~ -name monitor.jsonl -delete",
+    "find ~ -name 'hook\\s.json' -delete",
+    'find ~ -name "$X" -delete',
+    "cp -r /tmp/.codex ~",
+    "cp -r /tmp/x/. ~/.codex",
+    "cp -RT /tmp/x ~/.codex"
   ]) {
     assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "deny", command);
   }
@@ -390,7 +395,8 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     Array.from({ length: 15 }, (_, i) => `cd pkg${i}\nnpm ci\ncd ..`).join("\n"),
     "cd a\nnpm test\ncd ../b\nnpm test\ncd ../c\nnpm test\ncd ../d\nrm -rf dist",
     "find . -name '*.pyc' -delete",
-    "find ~ -name '*.log' -delete"
+    "find ~ -name '*.pyc' -delete",
+    "cp -r dist/. ../out"
   ]) {
     assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "allow", command);
   }

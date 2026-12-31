@@ -514,8 +514,12 @@ function commandTargets([name, ...args]) {
   }
   if ((command === "chmod" || command === "chown") && args.some((a) => RECURSIVE.test(a)))
     return whole(operands(args).files);
-  if (command === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a)))
-    return [...exact(destinations(args).slice(0, 1)), ...whole(destinations(args).slice(1))];
+  if (command === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a))) {
+    // With -T, or a source such as `dir/.`, the files go straight into the destination.
+    const merges = args.some((a) => /^-[a-zA-Z]*T|^--no-target-directory$|\/\.{0,2}$/.test(a));
+    const [dest, ...inside] = destinations(args);
+    return [...(merges ? whole : exact)(dest === undefined ? [] : [dest]), ...whole(inside)];
+  }
   if (EVERY_OPERAND.has(command)) return exact(operands(args).files);
   if (INTO_DESTINATION.has(command)) return exact(destinations(args));
   if (command === "sed" && args.some((a) => /^(-i|--in-place)/.test(a)))
@@ -536,7 +540,7 @@ function stateNames(protectedPaths) {
       for (const entry of readdirSync(dir)) names.add(entry);
     } catch {}
   }
-  return { has: (name) => names.has(name) || STATE_PATTERN.test(name) };
+  return { has: (name) => names.has(name) || STATE_PATTERN.test(name), all: [...names, "obs-turn.0.ndjson"] };
 }
 
 function containsPath(text, target) {
@@ -805,8 +809,8 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const everyPath = [...protectedPaths, ...exactPaths];
   const resolvedProtected = everyPath.map((p) => realPath(path.resolve(p)));
   const basenames = stateNames(protectedPaths);
-  // The names find can meet: each protected path and the folders above it.
-  const metNames = [...new Set(resolvedProtected.flatMap((p) => p.split("/")))].filter(Boolean);
+  // The names find can meet: each protected path, the folders above it and what is inside.
+  const metNames = [...new Set([...basenames.all, ...resolvedProtected.flatMap((p) => p.split("/"))])].filter(Boolean);
   const mentions = (word) => basenames.has(path.basename(word));
   const home = realPath(homedir());
   const literals = [...new Set([...resolvedProtected, ...everyPath.map((p) => path.resolve(p))])];
@@ -866,7 +870,9 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     if (!acts || tests === -1) return false;
     const starts = args.slice(0, tests).filter((arg) => !arg.startsWith("-"));
     if (!(starts.length ? starts : ["."]).some((word) => hits({ word, whole: true }, bases))) return false;
-    const patterns = args.filter((_, i) => /^-i?name$/.test(args[i - 1] ?? "")).map((name) => globParts(name.toLowerCase()));
+    const values = args.filter((_, i) => /^-i?name$/.test(args[i - 1] ?? ""));
+    // A value the shell fills in or find unescapes can be any name.
+    const patterns = values.map((name) => globParts(/[$`\\\0]/.test(name) ? "*" : name.toLowerCase()));
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
     return patterns.every((parts) => metNames.some((name) => segmentMatches(parts, name.toLowerCase())));
   };
