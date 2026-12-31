@@ -802,6 +802,10 @@ const MAX_BASES = 300;
 const MOVE_COST = 200;
 const union = (...lists) => [...new Set(lists.flat())];
 
+/** The files a command writes with an output option, such as `curl -o` or `sort --output=`. */
+const outputFiles = (cmd) =>
+  cmd.flatMap((word, i) => (/^(?:-[oO]|--out(?:put)?)$/.test(cmd[i - 1] ?? "") ? [word] : (/^--out(?:put)?=(.+)$/s.exec(word)?.slice(1) ?? [])));
+
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
 
 const FIND_ACTION = /^-(?:delete|(?:exec|ok)(?:dir)?)$/;
@@ -900,8 +904,9 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     });
   // In a folder that is not known, a protected file is known by its name only.
   const namedInUnknown = (word, bases, but) => {
-    const name = word?.replace(/^(?:\.\/+)+/, "");
-    return bases.includes(null) && name !== but && protectedNames.has(name);
+    const name = word?.replace(/^(?:\.\/+)+/, "") ?? "";
+    // A state name without a dot, such as `bundles`, is too common to count.
+    return bases.includes(null) && name !== but && (protectedNames.has(name) || (name.includes(".") && basenames.has(name)));
   };
   // Many projects have a config.toml, so for a command that may only read it the name is not enough.
   const names = (raw, bases) =>
@@ -940,7 +945,11 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     // A value the shell fills in, find unescapes or a class can be any name.
     const patterns = read.names.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
     // From a folder that is not known, only a name that a protected file has counts.
-    if (!isKnown) return patterns.length > 0 && patterns.every((parts) => [...protectedNames].some((name) => segmentMatches(parts, name.toLowerCase())));
+    if (!isKnown) {
+      const canBeProtected = (parts) => [...protectedNames].some((name) => segmentMatches(parts, name.toLowerCase()));
+      if (args.some((arg) => /^(?:!|-not)$/.test(arg))) return patterns.length > 0;
+      return args.some((arg) => /^(?:-o|-or|,)$/.test(arg)) ? patterns.some(canBeProtected) : patterns.length > 0 && patterns.every(canBeProtected);
+    }
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
     const met = metNames();
     return patterns.every((parts) => !met || met.some((name) => segmentMatches(parts, name.toLowerCase())));
@@ -1002,6 +1011,7 @@ function writesOneOf(command, folders, check, depth) {
     if (name === "find" && findsProtected(cmd.slice(1), bases)) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, bases))) return true;
+    if (!READ_ONLY.has(name) && exact(outputFiles(cmd)).some((w) => hits(w, bases))) return true;
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, bases))) return true;
     if (
       depth < MAX_DEPTH &&
