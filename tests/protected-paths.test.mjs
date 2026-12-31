@@ -356,6 +356,9 @@ test("brace lists and groups are read as the shells expand them", async () => {
 });
 
 test("a cd that may not have worked leaves the earlier folder in the check", async () => {
+  mkdirSync(path.join(home, ".codex", "armorcodex", "nested", "deep"), { recursive: true });
+  writeFileSync(path.join(home, ".codex", "armorcodex", "nested", "deep", "only-here.txt"), "");
+  assert.equal(await decision("find ~ -name only-here.txt -delete"), "deny");
   const target = "../.codex/hooks.json";
   for (const command of [
     `cd /nonexistent; rm ${target}`,
@@ -379,6 +382,12 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "find ~ -name hooks.json -delete",
     "find .. -type f -delete",
     "find ~ -name monitor.jsonl -delete",
+    "find ~ -name 'hook[[:alpha:]].json' -delete",
+    "find -O3 ~ -name hooks.json -delete",
+    "find -f ~ -- -name hooks.json -delete",
+    "cp -R --no-targ /tmp/x ~/.codex",
+    "cp --recurs /tmp/.codex ~",
+    `true |& cd /tmp && rm ${target}`,
     "find ~ -name 'hook\\s.json' -delete",
     'find ~ -name "$X" -delete',
     "cp -r /tmp/.codex ~",

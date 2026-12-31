@@ -429,8 +429,9 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
     const current = commands.at(-1);
     if (word !== undefined) current.argv.push(word);
     else if (SEPARATOR.test(op)) {
-      // A new line after &&, || or | goes on with the same chain.
-      const goesOn = op === "\n" && /^(?:&&|\|\|?)$/.test(current.after) && !current.argv.length && !current.redirects.length;
+      // A new line after &&, || or | goes on with the same chain, and so does the & of |&.
+      const joins = op === "\n" ? /^(?:&&|\|\|?)$/ : /^\|$/;
+      const goesOn = /^[\n&]$/.test(op) && joins.test(current.after) && !current.argv.length && !current.redirects.length;
       if (!goesOn) commands.push({ argv: [], redirects: [], after: op });
     }
     else if (!/&(\d|-)/.test(op) && tokens[i + 1]?.word !== undefined) {
@@ -514,9 +515,9 @@ function commandTargets([name, ...args]) {
   }
   if ((command === "chmod" || command === "chown") && args.some((a) => RECURSIVE.test(a)))
     return whole(operands(args).files);
-  if (command === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a))) {
+  if (command === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:rec|arc)/.test(a))) {
     // With -T, or a source such as `dir/.`, the files go straight into the destination.
-    const merges = args.some((a) => /^-[a-zA-Z]*T|^--no-target-directory$|\/\.{0,2}$/.test(a));
+    const merges = args.some((a) => /^-[a-zA-Z]*T|^--no-t|\/\.{0,2}$/.test(a));
     const [dest, ...inside] = destinations(args);
     return [...(merges ? whole : exact)(dest === undefined ? [] : [dest]), ...whole(inside)];
   }
@@ -532,6 +533,24 @@ function commandTargets([name, ...args]) {
 const expandHome = (word) => word.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
 const expandHomeAll = (text) =>
   text.replace(/(^|[\s=:'"(])~(?=\/|$|[\s'")])/g, `$1${homedir()}`).replace(/\$HOME\b|\$\{HOME\}/g, homedir());
+
+const MAX_NAMES = 5000;
+
+/** The names in a folder and below, up to a limit. */
+function namesInside(folder) {
+  const names = [];
+  const folders = [folder];
+  while (folders.length && names.length < MAX_NAMES) {
+    try {
+      for (const entry of readdirSync(folders[0], { withFileTypes: true })) {
+        names.push(entry.name);
+        if (entry.isDirectory()) folders.push(path.join(folders[0], entry.name));
+      }
+    } catch {}
+    folders.shift();
+  }
+  return names;
+}
 
 function stateNames(protectedPaths) {
   const names = new Set([...STATE_NAMES, ...protectedPaths.map((p) => path.basename(p))]);
@@ -810,7 +829,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const resolvedProtected = everyPath.map((p) => realPath(path.resolve(p)));
   const basenames = stateNames(protectedPaths);
   // The names find can meet: each protected path, the folders above it and what is inside.
-  const metNames = [...new Set([...basenames.all, ...resolvedProtected.flatMap((p) => p.split("/"))])].filter(Boolean);
+  const metNames = () => [...new Set([...basenames.all, ...resolvedProtected.flatMap((p) => [...p.split("/"), ...namesInside(p)])])].filter(Boolean);
   const mentions = (word) => basenames.has(path.basename(word));
   const home = realPath(homedir());
   const literals = [...new Set([...resolvedProtected, ...everyPath.map((p) => path.resolve(p))])];
@@ -866,15 +885,22 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   /** `find` that deletes or runs a command, from a folder that holds a protected path. */
   const findsProtected = (args, bases) => {
     const acts = args.some((arg) => arg === "-delete" || /^-(?:exec|ok)(?:dir)?$/.test(arg));
-    const tests = args.findIndex((arg) => /^[-(!]/.test(arg) && !/^-[HLPEXdsx]+$/.test(arg));
-    if (!acts || tests === -1) return false;
-    const starts = args.slice(0, tests).filter((arg) => !arg.startsWith("-"));
+    if (!acts) return false;
+    const starts = [];
+    let at = 0;
+    for (; at < args.length && !/^[(!]/.test(args[at]); at++) {
+      if (args[at] === "-f") starts.push(args[++at]);
+      else if (args[at] === "-D") at++;
+      else if (!args[at].startsWith("-")) starts.push(args[at]);
+      else if (!/^-(?:[HLPEXdsx]+|O\d*|-)$/.test(args[at])) break;
+    }
     if (!(starts.length ? starts : ["."]).some((word) => hits({ word, whole: true }, bases))) return false;
     const values = args.filter((_, i) => /^-i?name$/.test(args[i - 1] ?? ""));
-    // A value the shell fills in or find unescapes can be any name.
-    const patterns = values.map((name) => globParts(/[$`\\\0]/.test(name) ? "*" : name.toLowerCase()));
+    // A value the shell fills in, find unescapes or a class can be any name.
+    const patterns = values.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
-    return patterns.every((parts) => metNames.some((name) => segmentMatches(parts, name.toLowerCase())));
+    const met = metNames();
+    return patterns.every((parts) => met.some((name) => segmentMatches(parts, name.toLowerCase())));
   };
   const check = { namesLiterally, fragments, mentions, names, hits, findsProtected, foldersLike };
   return readingsOf(command).some((text) => writesOneOf(text, [cwd], check, depth));
