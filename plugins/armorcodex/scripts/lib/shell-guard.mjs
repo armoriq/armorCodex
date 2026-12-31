@@ -131,20 +131,23 @@ const unquote = (raw) =>
     (_, escaped, dq, sq) => escaped ?? dq?.replace(/\\(.)/g, "$1") ?? sq
   );
 
+const QUOTED = /'[^']*'|"(?:\\[^]|[^"\\])*"|\\[^]/g;
+const QUOTED_OR_COMMENT = new RegExp(`${QUOTED.source}|(?<=^|[\\s;&|()<>\`])#[^\\n]*`, "g");
 const joinLines = (text) => text.replace(/\\([^])/g, (pair, next) => (next === "\n" ? "" : pair));
 
 /**
  * The command as a shell reads its lines: a backslash at the end of a line joins it to the next one,
- * except in single quotes. A quote in a comment opens nothing, so it is blanked.
+ * except in single quotes. With `comments`, a quote in a comment opens nothing, so it is blanked.
  */
-function shellText(command) {
-  if (!command.includes("\\\n") && !command.includes("#")) return command;
-  return command.replace(/'[^']*'|"(?:\\[^]|[^"\\])*"|\\[^]|(?<=^|[\s;&|()<>])#[^\n]*/g, (part) => {
+function shellText(command, comments = false) {
+  if (!command.includes("\\\n") && !(comments && command.includes("#"))) return command;
+  return command.replace(comments ? QUOTED_OR_COMMENT : QUOTED, (part) => {
     if (part[0] === "'") return part;
     return part[0] === "#" ? part.replace(/['"`\\]|\$(?=[({])/g, " ") : joinLines(part);
   });
 }
 
+/** The tokens up to the first part that cannot be read, such as a quote that never closes. */
 function lex(command) {
   let end = command.length;
   while (command[end - 1] === " " || command[end - 1] === "\t") end--;
@@ -159,11 +162,11 @@ function lex(command) {
     const pattern = at < lastBrace ? (withParens ? TOKEN : TOKEN_BRACES) : withParens ? TOKEN_PARENS : TOKEN_PLAIN;
     pattern.lastIndex = at;
     const m = pattern.exec(text);
-    if (!m) return null;
+    if (!m) return { tokens, complete: false };
     at = pattern.lastIndex;
     tokens.push(m[1] !== undefined ? { op: m[1] } : { word: unquote(m[2]) });
   }
-  return tokens;
+  return { tokens, complete: true };
 }
 
 function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
@@ -185,8 +188,8 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
 
 export function shellPathOperands(command) {
   if (typeof command !== "string") return [];
-  const tokens = lex(shellText(command));
-  if (!tokens) return [];
+  const { tokens, complete } = lex(shellText(command));
+  if (!complete) return [];
   return simpleCommands(tokens, { includeInputRedirects: true }).flatMap(({ argv, redirects }) => {
     const commandArgs = unwrap(argv).argv.slice(1).filter((word) => !word.startsWith("-"));
     return [...commandArgs, ...redirects].filter(Boolean);
@@ -381,22 +384,34 @@ function isLoose(text) {
   return /[\]/]/.test(inside) || text.includes("**");
 }
 
-/** Reads everything from the first to the last bracket as a star, and lets each star cross slashes. */
-function looseMatcher(dir, rest) {
-  const open = rest.indexOf("[");
-  const close = rest.lastIndexOf("]");
-  const starred = close > open && open !== -1 ? `${rest.slice(0, open)}*${rest.slice(close + 1)}` : rest;
-  const segments = starred.replace(/\*{2,}\/?/g, "*").split("/").filter((segment) => segment && segment !== ".");
+/** Everything from the first to the last bracket as one star. */
+function starred(text) {
+  const open = text.indexOf("[");
+  const close = text.lastIndexOf("]");
+  return close > open && open !== -1 ? `${text.slice(0, open)}*${text.slice(close + 1)}` : text;
+}
+
+/** One reading of a pattern in which each star crosses slashes. After a `..` only the root above is known. */
+function looseReading(dir, text, skipsHidden) {
+  const segments = text.split("/");
   const ups = segments.filter((segment) => segment === "..").length;
   const root = path.resolve(dir, "../".repeat(ups)).replace(/\/$/, "");
-  const pattern = ups ? ["*", ...segments.slice(segments.lastIndexOf("..") + 1)] : ["", ...segments];
-  const parts = globParts(pattern.join("/"));
-  const skipsHidden = !ups && /^[*?]/.test(segments[0] ?? "");
+  const after = starred(segments.slice(segments.lastIndexOf("..") + 1).join("/")).replace(/\*{2,}\/?/g, "*");
+  const named = after.split("/").filter((segment) => segment && segment !== ".");
+  const parts = globParts([ups ? "*" : "", ...named].join("/"));
   return (target, isFolder) => {
     const name = target.slice(root.length);
-    if (!isUnder(target, root || "/") || (skipsHidden && name.startsWith("/."))) return false;
+    if (!isUnder(target, root || "/") || (skipsHidden && !ups && name.startsWith("/."))) return false;
     return segmentMatches(parts, name) || (isFolder && reachesInside(parts, name, ups ? 3 : 0));
   };
+}
+
+/** A `..` between two brackets can be a folder or part of a class, so both are read. */
+function looseMatcher(dir, rest) {
+  // A star does not match a leading dot, but `**` can stand for nothing before one.
+  const skipsHidden = /^[*?[]/.test(rest) && !/^(?:\*{2,}\/+(?:\.\/+)*)+\./.test(rest);
+  const readings = [...new Set([starred(rest), rest])].map((text) => looseReading(dir, text, skipsHidden));
+  return (target, isFolder) => readings.some((matches) => matches(target, isFolder));
 }
 
 /** Whether the pattern can also name something inside this folder, with more than its first parts used. */
@@ -521,14 +536,20 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     if (!target) return false;
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
-  return writesOneOf(command, cwd, { namesLiterally, fragments, mentions, names, hits }, depth);
+  const check = { namesLiterally, fragments, mentions, names, hits };
+  // Whether a # starts a comment is not always clear from here, so both readings have to pass.
+  return (
+    writesOneOf(command, cwd, check, depth) ||
+    (command.includes("#") && writesOneOf(command, cwd, { ...check, comments: true }, depth))
+  );
 }
 
 function writesOneOf(raw, cwd, check, depth) {
-  const { namesLiterally, fragments, mentions, names, hits } = check;
-  const command = shellText(raw);
-  const tokens = lex(command);
-  if (!tokens) return command.split(/[\s"'=<>]+/).some(mentions);
+  const { namesLiterally, fragments, mentions, names, hits, comments } = check;
+  const command = shellText(raw, comments);
+  const { tokens, complete } = lex(command);
+  // bash runs the lines before one it cannot read, so those are still checked.
+  if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
   const mentioned = wordsOf(tokens).some(mentions);
   const commands = simpleCommands(tokens);
   const dynamic =
@@ -559,8 +580,8 @@ function writesOneOf(raw, cwd, check, depth) {
 
 export function invokesPolicyAdmin(raw) {
   const command = shellText(raw);
-  const tokens = lex(command);
-  if (!tokens) return POLICY_ADMIN.test(command);
+  const { tokens, complete } = lex(command);
+  if (!complete) return POLICY_ADMIN.test(command);
   if (!wordsOf(tokens).some((w) => POLICY_ADMIN.test(w))) return false;
   return simpleCommands(tokens).some(({ argv }) => {
     const name = path.basename(unwrap(argv).argv[0] ?? "");
