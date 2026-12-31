@@ -143,10 +143,11 @@ const ANSI = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\
 /** The text of $'...', which reads escapes, in plain single quotes. */
 function plainQuotes(body) {
   const text = body.replace(
-    /\\(?:x\{([\da-fA-F]+)\}?|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([^]))/g,
-    (_, braced, hex, short, long, octal, char) => {
+    /\\(?:c([^])|x\{([\da-fA-F]*)\}?|x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})|U([\da-fA-F]{1,8})|([0-7]{1,3})|([^]))/g,
+    (_, control, braced, hex, short, long, octal, char) => {
+      if (control) return control === "?" ? "\x7f" : String.fromCharCode(control.toUpperCase().charCodeAt(0) & 31);
       if (char !== undefined) return ANSI[char] ?? char;
-      const code = octal ? parseInt(octal, 8) & 255 : parseInt(braced?.slice(-2) ?? hex ?? short ?? long, 16);
+      const code = octal ? parseInt(octal, 8) & 255 : parseInt((braced?.slice(-2) ?? hex ?? short ?? long) || "0", 16);
       return code <= 0x10ffff ? String.fromCodePoint(code) : "";
     }
   );
@@ -157,6 +158,10 @@ function plainQuotes(body) {
 /** After a NUL, bash goes on behind the closing quote and zsh drops the rest of the word. */
 const endings = (word) =>
   word?.includes("\0") ? [word.replaceAll("\0", ""), word.slice(0, word.indexOf("\0"))] : [word];
+
+/** A NUL in a command name or an option. The shells differ on what it runs, and nobody types it. */
+const hidesCommand = (argv, cmd) =>
+  [argv[0], cmd[0], ...argv.filter((word) => word.startsWith("-"))].some((word) => word?.includes("\0"));
 
 const dropLineEnds = (text) => text.replace(/\\([^])/g, (pair, next) => (next === "\n" ? "" : pair));
 
@@ -286,6 +291,7 @@ function readTokens(command) {
   return { tokens, complete };
 }
 
+/** The tokens, or null for a command that cannot be read to its end. #430 uses it. */
 function lex(command) {
   const { tokens, complete } = readTokens(command);
   return complete ? tokens : null;
@@ -694,6 +700,7 @@ function writesOneOf(command, cwd, check, depth) {
   let base = cwd;
   for (const { argv, redirects } of commands) {
     const { argv: cmd, stdin } = unwrap(argv);
+    if (hidesCommand(argv, cmd)) return true;
     const name = path.basename(cmd[0] ?? "");
     if (cmd[0] === "cd" || cmd[0] === "pushd") {
       // Where this goes depends on the shell, and nobody types it.
@@ -724,13 +731,13 @@ export function invokesPolicyAdmin(command) {
 function runsPolicyAdmin(command, depth) {
   charsRead += command.length * SPLIT_COST;
   if (charsRead > MAX_CHARS_READ) return true;
-  const tokens = lex(command);
-  if (!tokens) return POLICY_ADMIN.test(command);
+  const { tokens, complete } = readTokens(command);
+  if (!complete && POLICY_ADMIN.test(command)) return true;
   const named = wordsOf(tokens).some((w) => POLICY_ADMIN.test(w));
   return simpleCommands(tokens).some(({ argv, redirects }) => {
     const { argv: cmd } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");
-    if (named && (INTERPRETERS.has(name) || POLICY_ADMIN.test(name))) return true;
+    if (named && (hidesCommand(argv, cmd) || INTERPRETERS.has(name) || POLICY_ADMIN.test(name))) return true;
     if (depth >= MAX_DEPTH) return false;
     return innerCommands(cmd, redirects).some((inner) => readingsOf(inner).some((text) => runsPolicyAdmin(text, depth + 1)));
   });
