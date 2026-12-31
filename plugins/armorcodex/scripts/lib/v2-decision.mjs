@@ -83,8 +83,9 @@ export function bundlePolicies(agent) {
   return agent.policy ? [{ ...agent.policy, targetType: "agent", status: "active" }] : [];
 }
 
-function asVerdict({ action, reason, source, shadow, fallback }) {
-  if (fallback) return shadow.length ? { verdict: null, shadow } : null;
+function asVerdict({ action, reason, source, shadow, fallback, unlisted }) {
+  const listing = unlisted ? { unlisted } : {};
+  if (fallback) return shadow.length || unlisted ? { verdict: null, shadow, ...listing } : null;
   const rule = source?.rule ?? (action === "hold" ? REVIEW_RULE : undefined);
   const credited = source && rule !== REVIEW_RULE && !(action === "allow" && rule === "tools.default");
   return {
@@ -96,7 +97,8 @@ function asVerdict({ action, reason, source, shadow, fallback }) {
       policyName: source.policy_name,
       policyHash: source.policy_hash ?? undefined
     }),
-    shadow
+    shadow,
+    ...listing
   };
 }
 
@@ -137,6 +139,7 @@ export function decideFromBundle(ir, agent, call) {
   const floor = policies.find((p) => p.targetType === "org" && p.status === "active");
   const own = policies.find((p) => p.targetType !== "org" && p.status === "active");
   const reviewRequired = requiresServerReview(agent, call);
+  const unlisted = Boolean(call.mcpServer) && !(agent?.tools ?? []).some((t) => t.server === call.mcpServer && named(t, call.tool));
   const shadow = policies
     .filter((p) => p.status === "shadow")
     .flatMap((p) => {
@@ -161,7 +164,7 @@ export function decideFromBundle(ir, agent, call) {
     if (reviewRequired) {
       return { allowed: false, action: "hold", reason: `hold:${REVIEW_RULE}`, shadow, active };
     }
-    return { allowed: true, action: "allow", reason: "no_v2_policy", fallback: true, shadow, active };
+    return { allowed: true, action: "allow", reason: "no_v2_policy", fallback: true, shadow, active, unlisted };
   }
   const { verdict, provenance } = evaluateCall(ir, agent, call, bound(floor, own));
   const decider =
@@ -183,7 +186,8 @@ export function decideFromBundle(ir, agent, call) {
       rule: matchedRule
     },
     shadow,
-    active
+    active,
+    unlisted
   };
 }
 

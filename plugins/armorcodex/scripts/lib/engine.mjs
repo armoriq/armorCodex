@@ -37,7 +37,7 @@ import {
   rememberWouldBe,
   takeWouldBe
 } from "./org-mode.mjs";
-import { invokesPolicyAdmin, isProtectedPath, signsOut, writesProtectedPath } from "./shell-guard.mjs";
+import { TooComplexError, invokesPolicyAdmin, isProtectedPath, signsOut, writesProtectedPath } from "./shell-guard.mjs";
 import { dropOldPlan, keeperBlockReason, keeperProblem } from "./session-store.mjs";
 import { queueRevoke } from "./keeper-session.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
@@ -159,7 +159,33 @@ function hostPaths() {
   return [defaultInstallHome(), path.join(codexHome, "config.toml"), path.join(codexHome, "hooks.json")];
 }
 
+// Linux refuses a longer single argument (MAX_ARG_STRLEN), so such a command could not run there.
+const MAX_COMMAND_CHARS = 131_072;
+
+/** The command of a shell call. Codex sends a string in `command`. A list or `cmd` is read too, as the policy does. */
+function shellCommand(toolInput) {
+  const command = toolInput?.command ?? toolInput?.cmd;
+  if (Array.isArray(command)) return command.map((word) => `'${String(word).replace(/'/g, "'\\''")}'`).join(" ");
+  return typeof command === "string" ? command : "";
+}
+
+function commandTooLongReason(toolName, toolInput) {
+  if (normalizeToolName(toolName) !== "bash" || !(shellCommand(toolInput).length > MAX_COMMAND_CHARS)) return "";
+  return `ArmorCodex: this command is longer than ${MAX_COMMAND_CHARS} characters, so it cannot be checked. Write the content to a file with apply_patch, then run a short command on it.`;
+}
+
+/** An error in the check blocks the call in every mode, because Monitor lets a call run after an internal error. */
 function protectedWriteReason(norm, toolInput, cwd, config) {
+  try {
+    return findProtectedWrite(norm, toolInput, cwd, config);
+  } catch (error) {
+    if (error instanceof TooComplexError) return "ArmorCodex: this command is too long or complex to check. Split it into smaller commands.";
+    process.stderr.write(`[armorcodex] shell check failed: ${error?.stack ?? error}\n`);
+    return "ArmorCodex: the check of this call failed, so it is blocked. The error is in the hook's log.";
+  }
+}
+
+function findProtectedWrite(norm, toolInput, cwd, config) {
   const protectedPaths = [
     config.dataDir,
     config.policyFile,
@@ -168,7 +194,7 @@ function protectedWriteReason(norm, toolInput, cwd, config) {
   ].filter((entry) => typeof entry === "string" && entry);
   const exactPaths = hostPaths();
   if (norm === "bash") {
-    const command = typeof toolInput?.command === "string" ? toolInput.command : "";
+    const command = shellCommand(toolInput);
     if (invokesPolicyAdmin(command)) {
       return "ArmorCodex: policy management is human-only. Type `armor policy` at the Codex prompt.";
     }
@@ -181,11 +207,11 @@ function protectedWriteReason(norm, toolInput, cwd, config) {
   }
   if (norm === "apply_patch") {
     const names = new Set(protectedPaths.map((entry) => path.basename(entry)));
-    const hit = patchTargets(toolInput).some((target) => {
-      const everyPath = [...protectedPaths, ...exactPaths];
-      if (path.isAbsolute(target)) return isProtectedPath(target, everyPath);
-      return cwd ? isProtectedPath(path.resolve(cwd, target), everyPath) : names.has(path.basename(target));
-    });
+    const targets = patchTargets(toolInput);
+    const placed = targets.filter((target) => cwd || path.isAbsolute(target)).map((target) => path.resolve(cwd ?? "/", target));
+    const hit =
+      isProtectedPath(placed, [...protectedPaths, ...exactPaths]) ||
+      (!cwd && targets.some((target) => !path.isAbsolute(target) && names.has(path.basename(target))));
     if (hit) {
       return "ArmorCodex: apply_patch cannot change ArmorCodex policy, state or credential files, or Codex's hook settings. Use policy_update, which stages a change for the user to confirm.";
     }
@@ -230,16 +256,27 @@ async function decideV2OrBlock(config, toolName, toolInput, workspace) {
   }
 }
 
+/** What the local rules see: the input as Codex sent it. Text on its own can still match a rule. */
+const ruleInput = (toolInput) => (isPlainObject(toolInput) ? toolInput : toolInput == null ? {} : { input: toolInput });
+
+function evaluateLocalOrBlock(policy, toolName, toolParams) {
+  try {
+    return evaluatePolicy({ policy, toolName, toolParams });
+  } catch (error) {
+    return { allowed: false, effect: "forbid", reason: `local-policy-error: ${error instanceof Error ? error.message : error}` };
+  }
+}
+
 /** The org's v2 policy and the local policy file, strictest wins. */
 async function decidePolicy(input, config, toolName, toolInput, { logShadows = true } = {}) {
-  // v2 rules see the raw input: sanitizeParams truncates long values a rule could miss.
+  // Both see the whole input. sanitizeParams is only for what is logged and sent.
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
   const v2 = await decideV2OrBlock(config, toolName, input.tool_input, cwd);
   if (logShadows && v2?.shadow?.length) {
     await logShadow(config, toolName, input.session_id, v2.shadow, v2.verdict ?? "allow");
   }
   const policyState = await loadPolicyState(config.policyFile);
-  const local = evaluatePolicy({ policy: policyState.document, toolName, toolParams: toolInput });
+  const local = evaluateLocalOrBlock(policyState.document, toolName, toolInput);
   return { policyState, decision: combinePolicyDecisions(v2, local) };
 }
 
@@ -424,7 +461,6 @@ export async function handleUserPromptSubmit(input, config) {
     return blockPrompt(formatArmorStatus(config, { queuedRows: queuedAuditRows(config), intentToken: keeperProblem(keeper) }));
   }
 
-  // --- Structured /armor policy commands (staged proposal -> confirm) ---
   if (isArmorPolicyCommand(prompt)) {
     const allowed = isPolicyUpdateAllowed(config, input);
     if (!allowed.allowed) {
@@ -489,7 +525,7 @@ export async function handleUserPromptSubmit(input, config) {
 export async function handlePreToolUse(input, config) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = ruleInput(input.tool_input);
   if (!toolName) {
     // Missing tool_name on a PreToolUse event means the payload shape is
     // unexpected. Fail-closed in enforce mode instead of silently allowing.
@@ -522,7 +558,7 @@ export async function handlePreToolUse(input, config) {
   }
 
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
-  const protectedWrite = protectedWriteReason(norm, input.tool_input, cwd, config);
+  const protectedWrite = commandTooLongReason(toolName, input.tool_input) || protectedWriteReason(norm, input.tool_input, cwd, config);
   if (protectedWrite) return blockAndAudit(input, config, protectedWrite);
 
   const gate = await postureGate(input, config, toolName);
@@ -590,7 +626,6 @@ export async function handlePreToolUse(input, config) {
       return denyAndAudit(input, config, reason || "ArmorCodex policy denied");
     }
     const reason = decision.code ? decision.reason : v2BlockReason(toolName, decision);
-    // The local file has always blocked in monitor mode too; v2 sharing the verdict does not change that.
     if (shouldDeny(config) || decision.localBlocks) return denyAndAudit(input, config, reason, decision.code ?? reason);
     process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
     policyRecord = await recordUnenforced(input, config, policyRecord, "block", reason);
@@ -611,14 +646,12 @@ export async function handlePreToolUse(input, config) {
       process.stderr.write(`[armorcodex] monitor mode: ${reason}; allowing it\n`);
       policyRecord = await recordUnenforced(input, config, policyRecord, "hold", reason);
     } else {
-      const held = await resolveHold(config, input, decision);
-      if (held.delegationId) {
-        await savePolicyRecord(config, input.tool_use_id, { ...decision.record, delegation_id: held.delegationId });
-      }
-      if (held.action !== "allow") {
-        return denyAndAudit(input, config, held.reason, held.reason, held.action === "hold" ? "held" : "blocked");
-      }
+      const denied = await askArmorIQ(config, input, decision);
+      if (denied) return denied;
     }
+  } else if (decision.unlisted && shouldDeny(config) && !config.orgMonitor) {
+    const denied = await askArmorIQ(config, input, decision, { unlisted: true });
+    if (denied) return denied;
   }
 
   const planCheckDeny = await enforcePlanCheck(input, config, session.planCheck, policyRecord);
@@ -636,16 +669,27 @@ export async function handlePreToolUse(input, config) {
   return null;
 }
 
+async function askArmorIQ(config, input, decision, options) {
+  const held = await resolveHold(config, input, decision, options);
+  if (held.delegationId) {
+    await savePolicyRecord(config, input.tool_use_id, { ...decision.record, delegation_id: held.delegationId });
+  }
+  if (held.action === "allow") return null;
+  return denyAndAudit(input, config, held.reason, held.reason, held.action === "hold" ? "held" : "blocked");
+}
+
 // ---------------------------------------------------------------------------
 // PermissionRequest
 // ---------------------------------------------------------------------------
 
 export async function handlePermissionRequest(input, config) {
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = ruleInput(input.tool_input);
   if (!toolName || config.orgMonitor) {
     return null;
   }
+  const tooLong = commandTooLongReason(toolName, input.tool_input);
+  if (tooLong) return denyPermissionRequest(tooLong);
 
   const { decision } = await decidePolicy(input, config, toolName, toolInput, { logShadows: false });
   if (decision.verdict === "hold") {

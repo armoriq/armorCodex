@@ -281,6 +281,21 @@ for (const [name, answer, cachedMode, cachedLogin, profileStatus, decision, extr
   });
 }
 
+for (const [name, answer, extraEnv, profileStatus, shown] of [
+  ["Quiet", { enforcementMode: "shadow", monitorNotices: false }, {}, 200, "Quiet (rules are logged, not enforced)"],
+  ["Show in chat", { enforcementMode: "shadow", monitorNotices: true }, {}, 200, "Show in chat (rules are logged, not enforced)"],
+  ["Block", { enforcementMode: "enforce" }, {}, 200, "Block"],
+  ["ARMORIQ_ORG_MODE=enforce over a Quiet workspace", { enforcementMode: "shadow" }, { ARMORIQ_ORG_MODE: "enforce" }, 200, "Block (ARMORIQ_ORG_MODE=enforce on this machine)"],
+  ["a mode the server never confirmed", { enforcementMode: "shadow" }, {}, 500, "Block (ArmorIQ has not confirmed this workspace's mode yet)"]
+]) {
+  test(`armor status names the workspace mode: ${name}`, async (t) => {
+    const { env } = await setup(t, answer, extraEnv, { profileStatus });
+    await hook(env, { hook_event_name: "SessionStart", source: "startup" });
+    const status = await hook(env, { hook_event_name: "UserPromptSubmit", prompt: "armor status" });
+    assert.ok(status.reason.split("\n").includes(`  Workspace mode: ${shown}`), status.reason);
+  });
+}
+
 test("a call with IAP_ENDPOINT still set leaves other Block sessions on the same login running", async (t) => {
   const { env } = await setup(t, { enforcementMode: "enforce" }, { ARMORCODEX_INTENT_REQUIRED: "false" }, { localRule: false });
   await hook(env, { hook_event_name: "SessionStart", source: "startup" });
