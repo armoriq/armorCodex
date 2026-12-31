@@ -670,7 +670,10 @@ test("a variable target is not taken as a protected file when cwd is the home di
     'tmp=$(mktemp -d); git commit -m "mention .codex"; rm -rf "$tmp"',
     'git ls-files | while read f; do rm "$f"; done',
     "x=$y; y=$x; rm $x",
-    'clean() { rm -rf "$1"; }; clean dist',
+    'clean() { rm -rf "$1"; }; clean dist; ls .codex',
+    'function clean { ls "$(echo .codex)"; rm "$1"; }; clean dist',
+    'git commit -m "mention .codex"; rm -rf "$1"',
+    'set -euo pipefail; ls .codex; rm -rf "$1"',
     'rm $(grep -l "/*" a.c)'
   ]) {
     assert.equal(await toolDecision("Bash", { command }, home), "allow", command);
@@ -698,6 +701,17 @@ test("a variable is read as what the command puts in it", async () => {
     "x[0]=.codex; rm -rf ${x[0]}",
     ": ${x:=.codex}; rm -rf $x",
     'clean() { d=$1; rm -rf "$d"; }; clean .codex',
+    'function clean { rm -rf "$1"; }; if true; then clean "$(echo .codex)"; fi',
+    'x=.codex; clean() { rm -rf "$@"; }; clean $x',
+    'clean() { rm -rf "${@}"; }; clean .cod*',
+    `sh -c 'rm -rf "$1"' _ "$(echo .codex)"`,
+    "set -- $(echo .codex); rm -rf $1",
+    "set -f $(echo .codex); rm -rf $1",
+    'clean-up() { rm -rf "$1"; }; ("clean-up" "$(echo .codex)")',
+    'clean() { rm -rf "$1"; }; x="$(clean "$(echo .codex)")"',
+    "printf -v x .codex; rm -rf $x",
+    "for x in .cod*; do y=$x; rm -rf ~/$y; done",
+    "x+=$(echo .codex); rm -rf $x",
     "x=.codex; rm -rf ${y:-$x}"
   ]) {
     assert.equal(await decision(command, home), "deny", command);
@@ -731,7 +745,10 @@ test("a check stays within its limits of time and memory", () => {
     const range = "echo {100000000000000000..100000000000000016}";
     const commands = [
       range, "rm " + kept + "; " + range, long("echo", " ") + '"', long("cat ", "<("), long("rm ", "["), long("find . ", "\${", 300_000), long("cd ", "-L "),
-      steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), long("rm $x ", "x=(", 120_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
+      steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), long("rm $x ", "x=(", 600_000),
+      Array.from({ length: 4600 }, (_, i) => "x=.codex/" + i).join(" ") + "; tee \${a" + "$x".repeat(32_000) + "}",
+      Array.from({ length: 2300 }, (_, i) => "x=.codex/" + i).join(" ") + Array.from({ length: 4000 }, (_, i) => " v" + i + "=$x").join("") + "; tee " + Array.from({ length: 4000 }, (_, i) => "$v" + i).join(" "),
+      long("tee $f; ", "a[;", 450_000), long('tee $f; echo "', "\${a=", 600_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
     ];
     const answers = commands.map((command) => answer(() => writesProtectedPath(command, "/work", [kept])));
     for (const command of commands) answer(() => shellPathOperands(command));

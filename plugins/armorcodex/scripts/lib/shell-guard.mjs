@@ -1019,20 +1019,36 @@ const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [
 // A word whose first unknown part starts a path segment: the text before, a name, what else is in it, the text after.
 const FILLED_IN = /^((?:[^$`]*\/)?)(?:\$(\w+|[@*])|\$\{(\w+|[@*])([^}]*)\}|\$\(([^)]*)\)|`([^`]*)`)(.*)$/s;
 const NOT_IN_PATH = /:[-=+?]|[\s"'`=;&|<>(){},$]+/;
-const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)(?:\[[^\]\s]*\])?\+?=((?:"[^"]*"|'[^']*'|\$?\([^)]*\)|`[^`]*`|\\[^]|[^\s;&|()<>'"`\\])*)/g;
+const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)(?:\[[^[\]\s]*\])?\+?=((?:"[^"]*"|'[^']*'|\$?\([^)]*\)|`[^`]*`|\\[^]|[^\s;&|()<>'"`\\])*)/g;
 const LOOPED = /\bfor\s+(\w+)\s+in\s([^;\n]*)/g;
 const DEFAULTED = /\$\{(\w+):?=([^}]*)\}/g;
 const REFERENCE = /\$\{?(\w+|[@*])/g;
-// These fill a variable from input or from arguments, so any word of the command can end up in it. So can $1 or $@.
-const FILLS = /\b(?:read|mapfile|readarray|getopts|select|set|printf\s+-v)\b/;
+// These fill a variable from input, so any word of the command can end up in it.
+const READS_INPUT = /\b(?:read|mapfile|readarray|getopts|select|printf\s+-v)\b/;
 const IS_ARGUMENT = /^(?:\d+|[@*])$/;
+const SETS_ARGUMENTS = /\bset\s+(?:[-+]\w*o\s+\w+\s+|[-+]\w*[^\Wo]\s+)*(?:--\s|[^-+\s;&|])/;
+const DEFINED = /(?<![^\s;&|(){}])(?:function\s+([^\s;&|(){}<>'"`$]+)(?:\s*\(\s*\))?|([^\s;&|(){}<>'"`$]+)\s*\(\s*\))/g;
 const HAS_GLOB = /[*?[]/;
 const OPENS_COMMENT = /^\/\*+$/;
 
-/** After the last ) an opener is blanked, since each one would scan to the end. */
+/** After the last closer an opener is left out, since each one would scan to the end. */
 function assignments(text) {
+  spend(text.length * 2);
   const end = text.lastIndexOf(")") + 1;
-  return (text.slice(0, end) + text.slice(end).replaceAll("(", " ")).matchAll(ASSIGNED);
+  return [
+    ...(text.slice(0, end) + text.slice(end).replaceAll("(", " ")).matchAll(ASSIGNED),
+    ...text.slice(0, text.lastIndexOf("}") + 1).matchAll(DEFAULTED)
+  ];
+}
+
+/** The arguments in each call of a function that the command defines, or null when it defines one and no call is found. */
+function callArguments(text) {
+  const names = new Set([...text.matchAll(DEFINED)].map(([, first, second]) => first ?? second));
+  if (!names.size) return [];
+  const calls = simpleCommands(readTokens(text.replace(DEFINED, " ")).tokens)
+    .map(({ argv }) => unwrap(argv).argv)
+    .filter(([name]) => names.has(name));
+  return calls.length ? calls.map((argv) => argv.slice(1).join(" ")) : null;
 }
 
 /** What a command puts in its variables. Gives the values for a name, and for the text of an expansion. */
@@ -1047,37 +1063,51 @@ function givenValues(texts, namesPart) {
       .split(NOT_IN_PATH)
       .map(expandHome)
       .filter((word) => namesPart(word) || (HAS_GLOB.test(word) && !OPENS_COMMENT.test(word)));
+  const addWords = (name, raw) => {
+    for (const word of wordsIn(raw)) put(values, name, word);
+    for (const [, other] of raw.matchAll(REFERENCE)) put(sources, name, other);
+  };
   const add = (name, raw) => {
     const value = expandHome(raw.replace(/["'\\]/g, ""));
-    if (/[$`(]/.test(value)) {
-      for (const word of wordsIn(raw)) put(values, name, word);
-      for (const [, other] of raw.matchAll(REFERENCE)) put(sources, name, other);
-    } else if (HAS_GLOB.test(value) || namesPart(value)) put(values, name, value);
+    if (/[$`(]/.test(value)) addWords(name, raw);
+    else if (HAS_GLOB.test(value) || namesPart(value)) put(values, name, value);
   };
   for (const text of texts) {
-    for (const [, name, value] of [...assignments(text), ...text.matchAll(DEFAULTED)]) add(name, value);
+    for (const [, name, value] of assignments(text)) add(name, value);
     for (const [, name, list] of text.matchAll(LOOPED)) for (const value of list.split(/\s+/)) add(name, value);
+    for (const list of callArguments(text) ?? []) addWords("@", list);
   }
-  const fills = texts.some((text) => FILLS.test(text));
+  const readsInput = texts.some((text) => READS_INPUT.test(text));
+  // A shell with -c takes arguments too. A call that is not found can pass any word.
+  const setsArguments = texts.some((text) => callArguments(text) === null || SETS_ARGUMENTS.test(text) || (/\b(?:ba|z|da|k)?sh\b/.test(text) && /\s-\w*c\b/.test(text)));
   let anyWord;
   const known = new Map();
   const ofName = (name) => {
     if (known.has(name)) return known.get(name);
     const names = new Set([name]);
-    for (const next of names) for (const other of sources.get(next) ?? []) names.add(other);
-    const isOpen = fills || [...names].some((next) => IS_ARGUMENT.test(next));
+    for (const next of names) {
+      if (IS_ARGUMENT.test(next)) names.add("@");
+      for (const other of sources.get(next) ?? []) names.add(other);
+    }
+    const isOpen = readsInput || (setsArguments && names.has("@"));
     if (isOpen) anyWord ??= [...new Set(texts.flatMap(wordsIn))].filter(namesPart);
-    const found = new Set(isOpen ? anyWord : []);
-    for (const next of names) for (const value of values.get(next) ?? []) found.add(value);
+    const lists = [...(isOpen ? [new Set(anyWord)] : []), ...[...names].flatMap((next) => values.get(next) ?? [])];
+    // Counted before the lists are joined: a long command can name more than fits in memory.
+    spend(names.size * PIECE_COST + lists.reduce((sum, list) => sum + list.size, 0) * PATH_COST);
+    const found = new Set(lists.flatMap((list) => [...list]));
     known.set(name, found);
-    spend(names.size + found.size);
     return found;
   };
-  return (name, text = "") => [
-    ...(name ? ofName(name) : []),
-    ...wordsIn(text),
-    ...[...text.matchAll(REFERENCE)].flatMap(([, other]) => [...ofName(other)])
-  ];
+  return (name, text = "") => {
+    const names = new Set([...(name ? [name] : []), ...[...text.matchAll(REFERENCE)].map(([, other]) => other)]);
+    const found = new Set(wordsIn(text));
+    for (const next of names) {
+      const list = ofName(next);
+      spend(list.size);
+      for (const value of list) found.add(value);
+    }
+    return [...found];
+  };
 }
 
 const FIND_ACTION = /^-(?:delete|(?:exec|ok)(?:dir)?)$/;
