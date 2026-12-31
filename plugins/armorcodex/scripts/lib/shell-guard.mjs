@@ -1,4 +1,4 @@
-import { readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -27,6 +27,7 @@ const READ_ONLY = new Set([
   "cmp",
   "test",
   "[",
+  "[[",
   "echo",
   "printf",
   "md5",
@@ -261,7 +262,131 @@ function readingsOf(command) {
     ...(text.includes("#") ? [withComments(text, -1)] : []),
     ...(text.includes("<<") ? [withComments(text), withComments(text, MAX_DEPTH)] : [])
   ]);
-  return [...new Set(readings)];
+  return [...new Set([...readings, ...readings.map(withLists)])];
+}
+
+// Stands for any text in a pattern: a group, or a list too long to write out.
+const ANY = "\x01";
+const MAX_LIST_WORDS = 1000;
+const MAX_LISTS = 50;
+const itemPattern = (...expansions) =>
+  new RegExp(`${[QUOTED, ...expansions].join("|")}|\`[^\`]*\`|[{}(),\\n;&<>]|[ \\t]+|[^{}(),\\s;&<>\`'"\\\\$]+|[^]`, "y");
+const ITEM = itemPattern(BRACES, PARENS);
+const ITEM_BRACES = itemPattern(BRACES);
+const ITEM_PARENS = itemPattern(PARENS);
+const ITEM_PLAIN = itemPattern();
+
+/** Quoted text, expansions and runs of plain text, with each brace, parenthesis and comma on its own. */
+function wordItems(command) {
+  const items = [];
+  const lastBrace = command.lastIndexOf("}");
+  const lastParen = command.lastIndexOf(")");
+  for (let at = 0; at < command.length; ) {
+    const withParens = at < lastParen;
+    const pattern = at < lastBrace ? (withParens ? ITEM : ITEM_BRACES) : withParens ? ITEM_PARENS : ITEM_PLAIN;
+    pattern.lastIndex = at;
+    items.push(pattern.exec(command)[0]);
+    at = pattern.lastIndex;
+  }
+  return items;
+}
+
+/** {a..e} and {1..9}, or null. More numbers than a few stand for any text, or on their own for the two ends. */
+function sequence(text, isWholeWord) {
+  const [, from, to, step] = /^(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?$/.exec(text) ?? [];
+  if (from === undefined || /\d/.test(from) !== /\d/.test(to)) return null;
+  const numeric = /\d/.test(from);
+  const [first, last] = numeric ? [Number(from), Number(to)] : [from.charCodeAt(0), to.charCodeAt(0)];
+  const by = Math.max(1, Math.abs(Number(step ?? 1)));
+  if (Math.abs(last - first) / by > 64) return isWholeWord ? [from, to] : [ANY];
+  const all = [];
+  for (let n = first; first <= last ? n <= last : n >= last; n += first <= last ? by : -by) all.push(numeric ? `${n}` : String.fromCharCode(n));
+  return all;
+}
+
+/** The first brace list in a word: where it opens and closes, and its parts, or null. */
+function firstList(items) {
+  const open = [];
+  let first = null;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i] === "{") open.push([i]);
+    else if (items[i] === ",") open.at(-1)?.push(i);
+    else if (items[i] === "}" && open.length) {
+      const cuts = open.pop();
+      if (first && first.open < cuts[0]) continue;
+      const isWholeWord = cuts[0] === 0 && i === items.length - 1;
+      const range = cuts.length === 1 && i - cuts[0] < 9 ? sequence(items.slice(cuts[0] + 1, i).join(""), isWholeWord) : null;
+      if (cuts.length > 1 || range) first = { open: cuts[0], close: i, cuts, range };
+    }
+  }
+  return first;
+}
+
+/** The words that a word with brace lists stands for. A brace that is no list is escaped. */
+function expandLists(items, lists = 0) {
+  const list = items.includes("{") ? firstList(items) : null;
+  if (!list) return [items.map(escapeBrace).join("")];
+  if (lists > MAX_LISTS) {
+    charsRead = Infinity;
+    return [];
+  }
+  const { open, close, cuts, range } = list;
+  const parts = range ?? cuts.flatMap((cut, i) => expandLists(items.slice(cut + 1, cuts[i + 1] ?? close), lists + 1));
+  const before = items.slice(0, open).map(escapeBrace).join("");
+  const after = expandLists(items.slice(close + 1), lists + 1);
+  if (parts.length * after.length > MAX_LIST_WORDS) {
+    charsRead = Infinity;
+    return [];
+  }
+  return parts.flatMap((part) => after.map((rest) => before + part + rest));
+}
+
+const escapeBrace = (item) => (item === "{" || item === "}" ? `\\${item}` : item);
+
+/** For each ( the index of the ) that closes it, unless there is more than a pattern between them. */
+function groupEnds(items) {
+  const ends = new Map();
+  let open = [];
+  items.forEach((item, i) => {
+    if (/^[\s;&<>]/.test(item)) open = [];
+    else if (item === "(") open.push(i);
+    else if (item === ")" && open.length) ends.set(open.pop(), i);
+  });
+  return ends;
+}
+
+/** The command with its brace lists written out, and each zsh group such as (a|b) as any text. */
+function withLists(command) {
+  if (!/[{(]/.test(command)) return command;
+  const items = wordItems(command);
+  const ends = groupEnds(items);
+  let text = "";
+  let word = [];
+  let inArguments = false;
+  const endWord = () => {
+    if (word.length) {
+      text += expandLists(word).join(" ");
+      inArguments = true;
+      charsRead += text.length > MAX_CHARS_READ ? Infinity : 0;
+    }
+    word = [];
+  };
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const alone = !word.length && (item === "{" || item === "}") && /^(?:[\s;&)]|$)/.test(items[i + 1] ?? "");
+    const end = item === "(" && (word.length || inArguments) ? ends.get(i) : undefined;
+    if (end !== undefined) {
+      if (/[@?*+!]$/.test(word.at(-1) ?? "")) word.push(word.pop().slice(0, -1));
+      word.push(ANY);
+      i = end;
+    } else if (alone || /^[\s;&<>()]/.test(item)) {
+      endWord();
+      text += item;
+      if (!/^[ \t<>]/.test(item)) inArguments = false;
+    } else word.push(item);
+  }
+  endWord();
+  return text;
 }
 
 /** The tokens, without a part that cannot be read, such as a quote that never closes. */
@@ -298,12 +423,16 @@ function lex(command) {
 }
 
 function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
-  const commands = [{ argv: [], redirects: [] }];
+  const commands = [{ argv: [], redirects: [], after: "" }];
   for (let i = 0; i < tokens.length; i++) {
     const { op, word } = tokens[i];
     const current = commands.at(-1);
     if (word !== undefined) current.argv.push(word);
-    else if (SEPARATOR.test(op)) commands.push({ argv: [], redirects: [] });
+    else if (SEPARATOR.test(op)) {
+      // A new line after &&, || or | goes on with the same chain.
+      const goesOn = op === "\n" && /^(?:&&|\|\|?)$/.test(current.after) && !current.argv.length && !current.redirects.length;
+      if (!goesOn) commands.push({ argv: [], redirects: [], after: op });
+    }
     else if (!/&(\d|-)/.test(op) && tokens[i + 1]?.word !== undefined) {
       i++;
       if (op.includes(">") || (includeInputRedirects && /^\d*<$/.test(op))) {
@@ -323,7 +452,7 @@ export function shellPathOperands(command) {
     const commandArgs = unwrap(argv).argv.slice(1).filter((word) => !word.startsWith("-"));
     return [...commandArgs, ...redirects].filter(Boolean);
   });
-  return [...new Set(found.flatMap(endings))].filter(Boolean);
+  return [...new Set(found.flatMap(endings))].filter((word) => word && !word.includes(ANY));
 }
 
 function unwrap(argv) {
@@ -385,6 +514,8 @@ function commandTargets([name, ...args]) {
   }
   if ((command === "chmod" || command === "chown") && args.some((a) => RECURSIVE.test(a)))
     return whole(operands(args).files);
+  if (command === "cp" && args.some((a) => /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/.test(a)))
+    return [...exact(destinations(args).slice(0, 1)), ...whole(destinations(args).slice(1))];
   if (EVERY_OPERAND.has(command)) return exact(operands(args).files);
   if (INTO_DESTINATION.has(command)) return exact(destinations(args));
   if (command === "sed" && args.some((a) => /^(-i|--in-place)/.test(a)))
@@ -415,7 +546,7 @@ function containsPath(text, target) {
   return false;
 }
 
-const SPECIAL = /[$`*?[]/;
+const SPECIAL = /[$`*?[\x01]/;
 
 // Kept for one check only, so a link that changes later is read again.
 let realPaths = new Map();
@@ -479,7 +610,7 @@ function globParts(segment) {
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
     const close = c === "[" ? segment.indexOf("]", i + 2) : -1;
-    if (c === "*") {
+    if (c === "*" || c === ANY) {
       if (parts.at(-1) !== "*") parts.push("*");
     } else if (c === "?") parts.push(/^/);
     else if (close !== -1) {
@@ -519,7 +650,7 @@ function segmentMatches(parts, name) {
 function isLoose(text) {
   const open = text.indexOf("[");
   const inside = open === -1 ? "" : text.slice(open + 1, Math.max(open + 1, text.lastIndexOf("]")));
-  return /[\]/]/.test(inside) || text.includes("**");
+  return /[\]/]/.test(inside) || text.includes("**") || text.includes(ANY);
 }
 
 /** Everything from the first to the last bracket as one star. */
@@ -534,7 +665,7 @@ function looseReading(dir, text, skipsHidden) {
   const segments = text.split("/");
   const ups = segments.filter((segment) => segment === "..").length;
   const root = path.resolve(dir, "../".repeat(ups)).replace(/\/$/, "");
-  const after = starred(segments.slice(segments.lastIndexOf("..") + 1).join("/")).replace(/\*{2,}\/?/g, "*");
+  const after = starred(segments.slice(segments.lastIndexOf("..") + 1).join("/")).replace(/\*{2,}\/?/g, "*").replaceAll(ANY, "*");
   const named = after.split("/").filter((segment) => segment && segment !== ".");
   const parts = globParts([ups ? "*" : "", ...named].join("/"));
   return (target, isFolder) => {
@@ -565,6 +696,16 @@ function reachesInside(parts, folder, first) {
     states = next;
   }
   return [...states].some((at) => at >= first);
+}
+
+/** Older bash lets a pattern such as `.?` or `.*` match `..`. Gives the word as it reads then, too. */
+function withParents(word) {
+  const segments = word?.split("/") ?? [];
+  const parents = segments.map((segment, i) =>
+    i < segments.length - 1 && /^\.[*?[\x01]/.test(segment) && segmentMatches(globParts(segment), "..") ? ".." : segment
+  );
+  const other = parents.join("/");
+  return word === null || other === word ? [word] : [word, other];
 }
 
 function globMatcher(pattern) {
@@ -608,11 +749,26 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
   );
 }
 
-function changeDir([, ...args], base) {
-  const dir = args.find((a) => !/^-[LPe@]+$/.test(a));
-  if (dir === undefined) return homedir();
-  return /^[-+]/.test(dir) ? null : resolveWord(dir, base);
+/** Every folder the shell can be in after this cd, if it works. */
+function changeDir([name, ...args], { bases, seen, foldersLike }) {
+  const [dir, swap] = args.filter((arg, i) => arg !== "--" && !(/^-[LPe@]+$/.test(arg) && !args.slice(0, i).includes("--")));
+  if (dir === undefined) return name === "cd" ? [homedir()] : [...seen, null];
+  // The folder before this one can come from outside the command.
+  if (/^[-+]/.test(dir)) return [...seen, null];
+  const all = bases.flatMap((base) => [resolveWord(dir, base), ...foldersLike(dir, base)]);
+  // Each cd that may have failed doubles the folders, so from here on only those that exist are kept.
+  charsRead += all.length * MOVE_COST;
+  const next = seen.length > MANY_BASES ? all.filter((folder, i) => i === 0 || !folder || existsSync(folder)) : all;
+  // zsh: cd old new
+  return swap === undefined ? next : [...next, ...bases.flatMap((base) => base?.replace(dir, swap) ?? [null, ...foldersLike("/**")])];
 }
+
+// A cd behind one of these runs in another process. In zsh that is true for `command` too.
+const STAYS = new Set(Object.keys(WRAPPERS).filter((name) => name !== "builtin" && name !== "time"));
+const MANY_BASES = 64;
+const MAX_BASES = 2000;
+const MOVE_COST = 200;
+const union = (...lists) => [...new Set(lists.flat())];
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
 
@@ -649,12 +805,38 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const everyPath = [...protectedPaths, ...exactPaths];
   const resolvedProtected = everyPath.map((p) => realPath(path.resolve(p)));
   const basenames = stateNames(protectedPaths);
+  // The names find can meet: each protected path and the folders above it.
+  const metNames = [...new Set(resolvedProtected.flatMap((p) => p.split("/")))].filter(Boolean);
   const mentions = (word) => basenames.has(path.basename(word));
   const home = realPath(homedir());
   const literals = [...new Set([...resolvedProtected, ...everyPath.map((p) => path.resolve(p))])];
   const namesLiterally = (text) => literals.some((p) => containsPath(expandHomeAll(text), p));
   const fragments = resolvedProtected.filter((p) => p !== home && isUnder(p, home)).map((p) => path.relative(home, p));
-  const names = (raw, base) => endings(raw).some((word) => namesOne(word, base));
+  // The folders above the protected paths, for a cd whose target is a pattern or not known.
+  const above = [...new Set(resolvedProtected.flatMap((p) => lineage(path.dirname(p))))].filter(
+    (dir) => !resolvedProtected.some((p) => isUnder(dir, p))
+  );
+  /** The protected folders, and those above one, that a cd to this pattern can reach. */
+  const foldersLike = (word, base) => {
+    const expanded = expandHome(word);
+    if (!SPECIAL.test(expanded) || /[$`]/.test(expanded)) return [];
+    return [...above, ...resolvedProtected].filter((dir) => patternHits(expanded, base, [dir], false));
+  };
+  /** From a folder that is not known, a path that goes up or down can end at a protected one. */
+  const fromUnknown = (word, matches) => {
+    const rest = word.replace(/^(?:\.\.?\/+)+/, "");
+    if (!/\//.test(rest) && !/(?:^|\/)\.\.\//.test(word)) return false;
+    return !/^(?:\.{0,2}$|[^/]*[$`])/.test(rest) && above.some((dir) => matches(rest, dir));
+  };
+  const inAnyFolder = (raw, bases, matches) =>
+    endings(raw).flatMap(withParents).some((word) => {
+      if (word === null || path.isAbsolute(expandHome(word))) return matches(word, bases[0]);
+      if (bases.includes(null) && fromUnknown(word, matches)) return true;
+      // A word that is only an expansion says nothing about the folders the shell may have stayed in.
+      const folders = /^[^/]*[$`]/.test(expandHome(word)) ? bases.slice(0, 1) : bases;
+      return folders.some((base) => matches(word, base));
+    });
+  const names = (raw, bases) => inAnyFolder(raw, bases, namesOne);
   const namesOne = (word, base) => {
     if (charsRead > MAX_CHARS_READ || namesLiterally(word)) return true;
     const expanded = expandHome(word);
@@ -666,7 +848,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
       );
     });
   };
-  const hits = ({ word: raw, whole }, base) => endings(raw).some((word) => hitsOne(word, whole, base));
+  const hits = ({ word: raw, whole }, bases) => inAnyFolder(raw, bases, (word, base) => hitsOne(word, whole, base));
   const hitsOne = (word, whole, base) => {
     if (word === null || charsRead > MAX_CHARS_READ) return true;
     const expanded = expandHome(word);
@@ -677,12 +859,23 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     if (!target) return false;
     return resolvedProtected.some((p) => isUnder(target, p) || (whole && isUnder(p, target)));
   };
-  const check = { namesLiterally, fragments, mentions, names, hits };
-  return readingsOf(command).some((text) => writesOneOf(text, cwd, check, depth));
+  /** `find` that deletes or runs a command, from a folder that holds a protected path. */
+  const findsProtected = (args, bases) => {
+    const acts = args.some((arg) => arg === "-delete" || /^-(?:exec|ok)(?:dir)?$/.test(arg));
+    const tests = args.findIndex((arg) => /^[-(!]/.test(arg) && !/^-[HLPEXdsx]+$/.test(arg));
+    if (!acts || tests === -1) return false;
+    const starts = args.slice(0, tests).filter((arg) => !arg.startsWith("-"));
+    if (!(starts.length ? starts : ["."]).some((word) => hits({ word, whole: true }, bases))) return false;
+    const patterns = args.filter((_, i) => /^-i?name$/.test(args[i - 1] ?? "")).map((name) => globParts(name.toLowerCase()));
+    if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
+    return patterns.every((parts) => metNames.some((name) => segmentMatches(parts, name.toLowerCase())));
+  };
+  const check = { namesLiterally, fragments, mentions, names, hits, findsProtected, foldersLike };
+  return readingsOf(command).some((text) => writesOneOf(text, [cwd], check, depth));
 }
 
-function writesOneOf(command, cwd, check, depth) {
-  const { namesLiterally, fragments, mentions, names, hits } = check;
+function writesOneOf(command, folders, check, depth) {
+  const { namesLiterally, fragments, mentions, names, hits, findsProtected, foldersLike } = check;
   charsRead += command.length * SPLIT_COST;
   if (charsRead > MAX_CHARS_READ) return true;
   const { tokens, complete } = readTokens(command);
@@ -697,25 +890,48 @@ function writesOneOf(command, cwd, check, depth) {
       return INTERPRETERS.has(name) || name === "eval";
     });
   if (dynamic && (namesLiterally(command) || fragments.some((f) => containsPath(command, f)))) return true;
-  let base = cwd;
-  for (const { argv, redirects } of commands) {
+  // The folders the command can be in. The first one is where every cd so far has worked.
+  let bases = folders;
+  let seen = folders;
+  const movesAsUsual = !/\b(?:cd|pushd|popd)(?:\s*\(\s*\)|\x01)|\bfunction\s+(?:cd|pushd|popd)\b|\balias\b/.test(command);
+  let sure = true;
+  let moved = false;
+  // A subshell ends where it began. In a `case` a ) can also end a pattern, so there nothing is undone.
+  const outer = [];
+  const undoes = !/\bcase\b/.test(command);
+  for (const { argv, redirects, after } of commands) {
+    if (after === "(") outer.push([bases, seen]);
+    if (after === ")" && outer.length && undoes) [bases, seen] = outer.pop();
+    if (after !== "&&") {
+      if (moved) bases = union(bases, seen);
+      moved = false;
+      sure = after !== "||" && (sure || /^[;\n]$/.test(after));
+    }
     const { argv: cmd, stdin } = unwrap(argv);
     if (hidesCommand(argv, cmd)) return true;
     const name = path.basename(cmd[0] ?? "");
-    if (cmd[0] === "cd" || cmd[0] === "pushd") {
+    if (cmd[0] === "cd" || cmd[0] === "pushd" || cmd[0] === "popd") {
       // Where this goes depends on the shell, and nobody types it.
       if (cmd.some((word) => word.includes("\0"))) return true;
-      base = changeDir(cmd, base);
+      const next = changeDir(cmd, { bases, seen, foldersLike });
+      seen = union(seen, next);
+      // Inside `cd x && ...` it has worked. After || or ! that is not known.
+      moved = true;
+      // bash runs the last command of a pipe in a subshell, zsh does not.
+      const moves = movesAsUsual && after !== "|" && argv.slice(0, argv.indexOf(cmd[0])).every((word) => word !== "!" && !STAYS.has(path.basename(word)));
+      bases = sure && moves ? union(next) : union(next, bases);
+      // A shell can work in a folder this deep, but its paths cannot be resolved here.
+      if (seen.length > MAX_BASES || seen.some((folder) => folder?.length > PATH_MAX)) return true;
     }
-    // A shell can work in a folder this deep, but its paths cannot be resolved here.
-    if (base?.length > PATH_MAX || charsRead > MAX_CHARS_READ) return true;
+    if (charsRead > MAX_CHARS_READ) return true;
+    if (name === "find" && findsProtected(cmd.slice(1), bases)) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
-    if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, base))) return true;
-    if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, base))) return true;
+    if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, bases))) return true;
+    if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, bases))) return true;
     if (
       depth < MAX_DEPTH &&
       innerCommands(cmd, redirects).some((inner) =>
-        readingsOf(inner).some((text) => writesOneOf(text, base, check, depth + 1))
+        readingsOf(inner).some((text) => writesOneOf(text, bases, check, depth + 1))
       )
     )
       return true;
@@ -733,7 +949,7 @@ function runsPolicyAdmin(command, depth) {
   if (charsRead > MAX_CHARS_READ) return true;
   const { tokens, complete } = readTokens(command);
   if (!complete && POLICY_ADMIN.test(command)) return true;
-  const named = wordsOf(tokens).some((w) => POLICY_ADMIN.test(w));
+  const named = wordsOf(tokens).flatMap(endings).some((w) => POLICY_ADMIN.test(w));
   return simpleCommands(tokens).some(({ argv, redirects }) => {
     const { argv: cmd } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");

@@ -22,6 +22,7 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 - A Codex session keeps its turn count: over an hour after its token expired, where it keeps its plan too, and when it is resumed within 30 days (#408).
 - The shell check takes bounded time. A command over 131,072 characters is refused with a reason.
 - The shell check reads patterns, quotes, joined lines, comments and here-documents the way bash and zsh do. Policy rules on a Bash command read joined lines too.
+- The shell check reads brace lists and groups as the shells expand them, and keeps the earlier folder in the check when a `cd` may not have worked.
 - The installer sets `onFailure: "block"` on the PreToolUse and PermissionRequest hooks. Codex versions without that setting ignore it. If the hook cannot start, for example because `node` is missing, Codex refuses calls until it can.
 - A policy file with a rule that cannot be read denies tool calls and says why.
 

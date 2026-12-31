@@ -194,7 +194,9 @@ test("the shell check is bounded and still answers at the size limit", async () 
   const fill = (unit, start = "") => (start + unit.repeat(limit)).slice(0, limit);
   const started = performance.now();
   for (const command of [
-    fill("cd a;cd ..;"),
+    fill("cd a && cd .. && "),
+    fill("{", "rm "),
+    fill("(", "rm "),
     `echo a${" ".repeat(limit - 10)}b`,
     fill("$("),
     fill("${"),
@@ -319,6 +321,78 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
   }
   for (const command of ["cp a.txt \\\n  b.txt", "echo 'a\\\nb' > notes.txt", "echo a#b # it's fine", "cat <<EOF > notes.txt\nit's here\nEOF"]) {
     assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("brace lists and groups are read as the shells expand them", async () => {
+  for (const command of [
+    "rm ~/.codex/hook{s,x}.json",
+    "rm {~/.codex,x}/hooks.json",
+    'rm ~/.codex/h{"oo",x}ks.json',
+    "rm ~/.codex/ho{a{x,y},o{k,z}}s.json",
+    "rm ~/.codex/{a..z}ooks.json",
+    "{rm,~/.codex/hooks.json}",
+    "rm ~/.codex/hook(s|x).json",
+    "rm ~/(.codex)/hooks.json",
+    "cd ~/.codex; rm (h)ooks.json",
+    "rm .?/.codex/hooks.json",
+    `rm ${"{a,b}".repeat(20)}`,
+    "node scripts/armor-{policy,x}-commands.mjs",
+    "node scripts/armor-$'policy\\0'-commands.mjs"
+  ]) {
+    assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "deny", command);
+  }
+  for (const command of [
+    "mkdir -p src/{a,b,c}",
+    "mv a.{txt,md}",
+    "for i in {1..5000}; do echo $i; done",
+    "f() { rm -rf dist; }; f",
+    "arr=(a b c); touch x",
+    `curl -d '{"a":1,"b":2}' localhost`,
+    "[ -f a ] && { rm a; }"
+  ]) {
+    assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("a cd that may not have worked leaves the earlier folder in the check", async () => {
+  const target = "../.codex/hooks.json";
+  for (const command of [
+    `cd /nonexistent; rm ${target}`,
+    `(cd /tmp); rm ${target}`,
+    `false && cd /tmp; rm ${target}`,
+    `true || cd /tmp && rm ${target}`,
+    `! cd /nonexistent && rm ${target}`,
+    `cd /tmp | cat; rm ${target}`,
+    `true ||\ncd /tmp && rm ${target}`,
+    `true | cd /tmp && rm ${target}`,
+    `(cd ~/.codex; case x in x) rm hooks.json;; esac)`,
+    `cd /tmp; cd -; rm ${target}`,
+    `pushd /tmp; popd; rm ${target}`,
+    `env cd /tmp && rm ${target}`,
+    `pushd sub && popd && rm ${target}`,
+    `cd() { :; }; cd /tmp && rm ${target}`,
+    "cd nope\ncd ../.codex\nrm hooks.json",
+    "cd work .codex; rm hooks.json",
+    "cd ~/.cod*x; rm hooks.json",
+    "cd s*b; rm ../../.codex/hooks.json",
+    "find ~ -name hooks.json -delete",
+    "find .. -type f -delete",
+    "cp -r /tmp/.codex ~"
+  ]) {
+    assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "deny", command);
+  }
+  for (const command of [
+    `cd /tmp && rm ${target}`,
+    "cd sub; npm test; cd ..; rm -rf dist",
+    "(cd sub && npm ci); npm test $X",
+    Array.from({ length: 15 }, (_, i) => `(cd pkg${i} && npm ci)`).join("\n"),
+    Array.from({ length: 15 }, (_, i) => `cd pkg${i}\nnpm ci\ncd ..`).join("\n"),
+    "cd a\nnpm test\ncd ../b\nnpm test\ncd ../c\nnpm test\ncd ../d\nrm -rf dist",
+    "find . -name '*.pyc' -delete",
+    "find ~ -name '*.log' -delete"
+  ]) {
+    assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "allow", command);
   }
 });
 
