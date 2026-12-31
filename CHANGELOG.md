@@ -12,11 +12,13 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 - When ArmorIQ refuses a plan, the next call is blocked with ArmorIQ's message.
 - A plan and token from an earlier version are dropped on the session's next call, and Codex registers again. A Codex that was open during the update has to be restarted.
 - ArmorCodex no longer sends a policy with each mint. ArmorIQ applies its own.
-- `dev` runs on `@armoriq/sdk-dev` 1.3.0, installed under the name `@armoriq/sdk`. Its CLI is `armoriq-dev`.
+- `dev` runs on `@armoriq/sdk-dev` 1.3.0, installed under the name `@armoriq/sdk`. The sign-in command names `armoriq`, the CLI the installer installs (#425).
 - `CODEX_HARNESS_LIMITATIONS.md` describes Codex 0.180.0: which tools reach the hooks, and which shell options a hook does not hold (#407).
 - A call's own argument named `armoriq_plan` or `armoriq_policy` is kept in its audit row as `arg:armoriq_plan` or `arg:armoriq_policy`, so it is never taken for ArmorCodex's record.
 
 ### Fixed
+- Local rules read the full tool input.
+- In Block mode, an MCP tool the policy bundle does not list is checked with ArmorIQ before it runs. ArmorIQ sends an agent's tools only with an active policy, so a call to a server waiting for review used to run without approval.
 - A failed call with a long error leaves its audit row, with the error cut. Text that is not plain ASCII keeps its preview when a row is cut (#423).
 - A cut input keeps the policy record and the plan record, and a long argument name no longer loses the row (#406).
 - A Codex session keeps its turn count: over an hour after its token expired, where it keeps its plan too, and when it is resumed within 30 days (#408).
