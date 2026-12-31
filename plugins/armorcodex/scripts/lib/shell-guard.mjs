@@ -583,33 +583,39 @@ const MAX_CHARS_READ = 100_000_000;
 // Splitting text into words costs more than resolving a path.
 const SPLIT_COST = 10;
 
+/** The path without links, or null. An error for each missing folder would cost far more than asking first. */
+function existingPath(target) {
+  if (!existsSync(target)) return null;
+  try {
+    return realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
 function realPath(target) {
   if (target.length > PATH_MAX) {
     const cut = target.lastIndexOf("/", PATH_MAX);
     return cut > 0 ? realPath(target.slice(0, cut)) + target.slice(cut) : target;
   }
-  const missing = [];
   let current = target;
   let real = realPaths.get(current);
   while (real === undefined) {
-    try {
-      real = realpathSync(current);
-      realPaths.set(current, real);
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) return target;
-      missing.push(path.basename(current));
-      current = parent;
-      real = realPaths.get(current);
-    }
+    // The caller refuses a command that is over the limit.
+    charsRead += current.length;
+    if (charsRead > MAX_CHARS_READ) return target;
+    real = existingPath(current) ?? undefined;
+    if (real !== undefined) break;
+    const parent = path.dirname(current);
+    if (parent === current) return target;
+    current = parent;
+    real = realPaths.get(current);
   }
-  while (missing.length) {
-    const name = missing.pop();
-    current = path.join(current, name);
-    real = path.join(real, name);
-    realPaths.set(current, real);
-  }
-  return real;
+  const found = path.join(real, target.slice(current.length));
+  // Only these two are kept: every level of many deep paths would fill the memory.
+  realPaths.set(target, found);
+  if (current !== target) realPaths.set(path.dirname(target), path.dirname(found));
+  return found;
 }
 
 function absoluteOf(word, base) {
@@ -792,11 +798,35 @@ function changeDir([name, ...args], { bases, seen, foldersLike }) {
 // A cd behind one of these runs in another process. In zsh that is true for `command` too.
 const STAYS = new Set(Object.keys(WRAPPERS).filter((name) => name !== "builtin" && name !== "time"));
 const MANY_BASES = 64;
-const MAX_BASES = 2000;
+const MAX_BASES = 300;
 const MOVE_COST = 200;
 const union = (...lists) => [...new Set(lists.flat())];
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
+
+const FIND_ACTION = /^-(?:delete|(?:exec|ok)(?:dir)?)$/;
+const FIND_WITH_VALUE =
+  /^-(?:i?name|i?path|i?wholename|i?regex|regextype|x?type|(?:max|min)depth|[amc](?:time|min)|size|[ac]?newer\w*|user|group|uid|gid|perm|links|inum|samefile|i?lname|fstype|printf)$/;
+const FIND_ALONE =
+  /^(?:[()!,]|-(?:empty|prune|print0?|depth|xdev|mount|follow|daystart|nouser|nogroup|readable|writable|executable|true|false|ls|quit|noleaf|a|and|o|or|not))$/;
+
+/** The start folders of a find in its plain form, and the names that limit its first action. Null for any other form. */
+function readFind(args) {
+  const starts = [];
+  const names = [];
+  let at = 0;
+  while (/^-[HLPEXdsx]$/.test(args[at] ?? "")) at++;
+  while (at < args.length && !/^[-(!,)]/.test(args[at])) starts.push(args[at++]);
+  // Without a folder first, some versions read a word that begins with -f as a start.
+  if (!starts.length && /^-f/.test(args[at] ?? "")) return null;
+  for (; !FIND_ACTION.test(args[at] ?? ""); at++) {
+    if (FIND_WITH_VALUE.test(args[at] ?? "")) {
+      if (/^-i?name$/.test(args[at])) names.push(args[at + 1] ?? "");
+      at++;
+    } else if (!FIND_ALONE.test(args[at] ?? "")) return null;
+  }
+  return { starts: starts.length ? starts : ["."], names };
+}
 
 const isUnder = (target, protectedPath) =>
   target === protectedPath ||
@@ -858,6 +888,7 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
     if (!/\//.test(rest) && !/(?:^|\/)\.\.\//.test(word)) return false;
     return !/^(?:\.{0,2}$|[^/]*[$`])/.test(rest) && above.some((dir) => matches(rest, dir));
   };
+  const protectedNames = new Set(resolvedProtected.map((p) => path.basename(p)));
   const inAnyFolder = (raw, bases, matches) =>
     endings(raw).flatMap(withParents).some((word) => {
       if (word === null || path.isAbsolute(expandHome(word))) return matches(word, bases[0]);
@@ -878,7 +909,10 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
       );
     });
   };
-  const hits = ({ word: raw, whole }, bases) => inAnyFolder(raw, bases, (word, base) => hitsOne(word, whole, base));
+  const hits = ({ word: raw, whole }, bases) =>
+    // In a folder that is not known, a protected file is known by its name only.
+    (bases.includes(null) && protectedNames.has(raw?.replace(/^(?:\.\/+)+/, ""))) ||
+    inAnyFolder(raw, bases, (word, base) => hitsOne(word, whole, base));
   const hitsOne = (word, whole, base) => {
     if (word === null || charsRead > MAX_CHARS_READ) return true;
     const expanded = expandHome(word);
@@ -891,26 +925,12 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   };
   /** `find` that deletes or runs a command, from a folder that holds a protected path. */
   const findsProtected = (args, bases) => {
-    const action = args.findIndex((arg) => arg === "-delete" || /^-(?:exec|ok)(?:dir)?$/.test(arg));
-    if (action === -1) return false;
-    if (args.some((arg) => /^-files0-from/.test(arg))) return true;
-    const starts = [];
-    let at = 0;
-    for (; at < args.length && !/^[(!]/.test(args[at]); at++) {
-      // BSD find takes a start folder with -f, also joined to it or behind other letters.
-      // Before any folder, BSD find reads -follow or -fls as such a start and GNU find as a test.
-      if (!starts.length && /^-(?:follow|fstype|false|fprint0?|fprintf|fls|flags)$/.test(args[at])) return true;
-      const [, joinedStart] = /^-[HLPEXdsx]*f(?!ollow$|stype$|alse$|print0?$|printf$|ls$|lags$)(.*)$/s.exec(args[at]) ?? [];
-      if (joinedStart !== undefined) starts.push(joinedStart || (args[++at] ?? "."));
-      else if (args[at] === "-D") at++;
-      else if (!args[at].startsWith("-")) starts.push(args[at]);
-      else if (!/^-(?:[HLPEXdsx]+|O\d*|-)$/.test(args[at])) break;
-    }
-    if (!(starts.length ? starts : ["."]).some((word) => hits({ word, whole: true }, bases))) return false;
-    // A name after the action comes too late to limit it.
-    const values = args.slice(0, action).filter((_, i) => /^-i?name$/.test(args[i - 1] ?? ""));
+    if (!args.some((arg) => FIND_ACTION.test(arg))) return false;
+    const read = readFind(args);
+    if (!read) return true;
+    if (!read.starts.some((word) => hits({ word, whole: true }, bases))) return false;
     // A value the shell fills in, find unescapes or a class can be any name.
-    const patterns = values.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
+    const patterns = read.names.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
     const met = metNames();
     return patterns.every((parts) => !met || met.some((name) => segmentMatches(parts, name.toLowerCase())));

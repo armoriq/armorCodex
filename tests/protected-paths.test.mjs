@@ -340,7 +340,7 @@ test("brace lists and groups are read as the shells expand them", async () => {
     "node scripts/armor-{policy,x}-commands.mjs",
     "node scripts/armor-$'policy\\0'-commands.mjs"
   ]) {
-    assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "deny", command);
+    assert.equal(await toolDecision("Bash", { command }, path.join(home, "qzwork")), "deny", command);
   }
   for (const command of [
     "mkdir -p src/{a,b,c}",
@@ -376,7 +376,10 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     `pushd sub && popd && rm ${target}`,
     `cd() { :; }; cd /tmp && rm ${target}`,
     "cd nope\ncd ../.codex\nrm hooks.json",
-    "cd work .codex; rm hooks.json",
+    "cd qzwork .codex; rm hooks.json",
+    "d=.codex; cd ~/$d; rm hooks.json",
+    "cd $(echo ~/.codex) && rm ./hooks.json",
+
     "cd ~/.cod*x; rm hooks.json",
     "cd s*b; rm ../../.codex/hooks.json",
     "find ~ -name hooks.json -delete",
@@ -391,6 +394,9 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "find ~ -delete -name zzz",
     "find ~ -exec rm {} \\; -name zzz",
     "find -follow ~ -name hooks.json -delete",
+    "find -x -f ~ -name hooks.json -delete",
+    "find ~ -printf -name -name hooks.json -delete",
+    "find . -unknown -delete",
     "find -f -delete -f; rm ~/.codex/hooks.json",
     "cp --ar /tmp/.codex ~",
     "cp -R --no-targ /tmp/x ~/.codex",
@@ -402,20 +408,24 @@ test("a cd that may not have worked leaves the earlier folder in the check", asy
     "cp -r /tmp/x/. ~/.codex",
     "cp -RT /tmp/x ~/.codex"
   ]) {
-    assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "deny", command);
+    assert.equal(await toolDecision("Bash", { command }, path.join(home, "qzwork")), "deny", command);
   }
   for (const command of [
     `cd /tmp && rm ${target}`,
     "cd sub; npm test; cd ..; rm -rf dist",
     "(cd sub && npm ci); npm test $X",
+    "(cd ~/.codex && ls); rm hooks.json",
+    'cd "$X" && rm -rf dist *.log && touch notes.txt',
     Array.from({ length: 15 }, (_, i) => `(cd pkg${i} && npm ci)`).join("\n"),
     Array.from({ length: 15 }, (_, i) => `cd pkg${i}\nnpm ci\ncd ..`).join("\n"),
     "cd a\nnpm test\ncd ../b\nnpm test\ncd ../c\nnpm test\ncd ../d\nrm -rf dist",
     "find . -name '*.pyc' -delete",
+    "find . -type f -mtime +7 ! -name keep -delete",
+    "find . -maxdepth 2 \\( -name '*.o' -o -name '*.a' \\) -exec rm -f {} +",
     "find ~ -name '*.pyc' -delete",
     "cp -r dist/. ../out"
   ]) {
-    assert.equal(await toolDecision("Bash", { command }, path.join(home, "work")), "allow", command);
+    assert.equal(await toolDecision("Bash", { command }, path.join(home, "qzwork")), "allow", command);
   }
 });
 
@@ -424,6 +434,20 @@ test("an error in the check blocks the call, also in Monitor", async (t) => {
     throw new Error("broken");
   });
   assert.equal(await decision("ls -la"), "deny");
+});
+
+test("a short command with many uncertain folders stays cheap", async () => {
+  const deep = (n) => Array.from({ length: 300 }, () => `d${n}`).join("/");
+  const command = Array.from({ length: 6 }, (_, i) => `cd ${deep(i)} || cd ${deep(i + 6)}`).join("; ") + `; rm ${[1, 2, 3, 4].map(deep).join(" ")}`;
+  const before = process.memoryUsage().heapUsed;
+  const started = performance.now();
+  await decision(command);
+  assert.ok(performance.now() - started < 5000, `${Math.round(performance.now() - started)} ms`);
+  assert.ok(process.memoryUsage().heapUsed - before < 300e6);
+});
+
+test("a test in double brackets is only read", async () => {
+  assert.equal(await toolDecision("Bash", { command: "[[ $1 =~ (start|stop) ]] && npm start" }, home), "allow");
 });
 
 test("path rules see the operands of joined lines, of lines after a comment and before an open quote", () => {
