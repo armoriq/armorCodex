@@ -518,6 +518,15 @@ test("a download that takes its name from the address is checked", async () => {
     "wget -qP~/.codex https://localhost/hooks.json",
     "wget --directory-prefix=$HOME/.codex https://localhost/hooks.json",
     "cd ~/.codex; wget -i list.txt",
+    "cd ~/.codex; wget --inp list.txt",
+    "wget --directory-p=$HOME/.codex https://localhost/hooks.json",
+    "wget -P build -P ~/.codex https://localhost/hooks.json",
+    "curl -O --output-dir build --output-dir ~/.codex https://localhost/hooks.json",
+    "wget -x -nH -P ~ https://localhost/.codex/hooks.json",
+    "wget --mirr -P ~ https://localhost/",
+    "wget -e dir_prefix=$HOME/.codex https://localhost/hooks.json",
+    "wget --exec=dir_prefix=$HOME/.codex https://localhost/hooks.json",
+    "wget --config=x https://localhost/hooks.json",
     "d=.codex; cd ~/$d; curl -s4o config.toml localhost",
     "d=.codex; cd ~/$d; curl -#o config.toml localhost"
   ]) {
@@ -529,6 +538,9 @@ test("a download that takes its name from the address is checked", async () => {
     "cd ~/.codex && curl -s https://localhost/hooks.json",
     "cd ~/.codex && curl -O https://localhost/notes.txt",
     "wget -r -P build https://localhost/x",
+    "wget -r -np -e robots=off https://localhost/x",
+    "wget -qO- https://localhost/x",
+    "wget -q --show-progress https://localhost/a.tgz",
     "curl -fsSL https://localhost/install.sh -o install.sh"
   ]) {
     assert.equal(await decision(command), "allow", command);

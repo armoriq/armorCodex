@@ -819,31 +819,40 @@ function outputFiles(cmd) {
   });
 }
 
+// wget takes a long option by any clear beginning, so these match beginnings.
 const DOWNLOADS = {
   curl: {
-    named: /^-[^-]*O|^--remote-name/,
+    named: /^-[^-]*O|^--remote-n/,
     // The server or a list decides the name.
-    open: /^-[^-]*J|^--remote-header-name$/,
-    folder: /^--output-dir(?:=(.*))?$/s
+    open: /^-[^-]*J|^--remote-h/,
+    folder: /^--output-d[a-z-]*(?:=(.*))?$/s
   },
   wget: {
     named: /^/,
-    open: /^-[^-]*[irm]|^--(?:input-file|recursive|mirror|content-disposition|trust-server-names)/,
-    folder: /^(?:-[^-P]*P|--directory-prefix(?:=|$))(.*)$/s
+    open: /^-[^-]*i|^--(?:in|content-d|tr)/,
+    folder: /^(?:-[^-P]*P|--directory-p[a-z-]*(?:=|$))(.*)$/s,
+    // Folders are made below the target.
+    tree: /^-[^-]*[rmxp]|^--(?:rec|mi|force-d|protocol-d|page)/,
+    // A setting can change the target. This one cannot.
+    setting: /^(?:-[^-]*e|--ex[a-z]*(?:=|$)|--config)/,
+    harmless: /^(?:-e|--ex[a-z]*=?)?\s*robots\s*=/
   }
 };
 
-/** The files curl and wget name after the address they load. */
+/** What curl and wget can write when they name a file after the address they load. */
 function downloads([name, ...args]) {
   const tool = DOWNLOADS[path.basename(name ?? "")];
   if (!tool || !args.some((arg) => tool.named.test(arg))) return [];
-  const at = args.findIndex((arg) => tool.folder.test(arg));
-  const folder = at === -1 ? "." : tool.folder.exec(args[at])[1] || (args[at + 1] ?? ".");
+  if (args.some((arg, i) => tool.setting?.test(arg) && !tool.harmless.test(arg) && !tool.harmless.test(args[i + 1] ?? ""))) return exact([null]);
+  // The last folder option counts, but one can also be the value of another option, so all are checked.
+  const folders = [".", ...args.flatMap((arg, i) => (tool.folder.test(arg) ? [tool.folder.exec(arg)[1] || (args[i + 1] ?? ".")] : []))];
+  if (args.some((arg) => tool.tree?.test(arg))) return whole(folders.length > 1 ? folders.slice(1) : folders);
   const files = args
     .filter((arg) => !arg.startsWith("-"))
     // A name with a list, a class or a % code can come out as another one.
     .map((address) => path.basename(address.replace(/[?#].*$/s, "")).replace(/^.*[{}[\]%].*$/s, "*"));
-  return [...files, ...(args.some((arg) => tool.open.test(arg)) ? ["*"] : [])].map((file) => `${folder}/${file}`);
+  if (args.some((arg) => tool.open.test(arg))) files.push("*");
+  return exact(folders.flatMap((folder) => files.map((file) => `${folder}/${file}`)));
 }
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
@@ -1049,7 +1058,7 @@ function writesOneOf(command, folders, check, depth) {
     if (name === "find" && findsProtected(cmd.slice(1), bases)) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, bases))) return true;
-    if (!READ_ONLY.has(name) && exact([...outputFiles(cmd), ...downloads(cmd)]).some((w) => hits(w, bases))) return true;
+    if (!READ_ONLY.has(name) && [...exact(outputFiles(cmd)), ...downloads(cmd)].some((w) => hits(w, bases))) return true;
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, bases))) return true;
     if (
       depth < MAX_DEPTH &&
