@@ -291,7 +291,7 @@ function readTokens(command) {
   return { tokens, complete };
 }
 
-/** The tokens, or null for a command that cannot be read to its end. #430 uses it. */
+/** The tokens, or null for a command that cannot be read to its end. */
 function lex(command) {
   const { tokens, complete } = readTokens(command);
   return complete ? tokens : null;
