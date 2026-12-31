@@ -1019,26 +1019,34 @@ const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [
 // A word whose first unknown part starts a path segment: the text before, a name, what else is in it, the text after.
 const FILLED_IN = /^((?:[^$`]*\/)?)(?:\$(\w+|[@*])|\$\{(\w+|[@*])([^}]*)\}|\$\(([^)]*)\)|`([^`]*)`)(.*)$/s;
 const NOT_IN_PATH = /:[-=+?]|[\s"'`=;&|<>(){},$]+/;
-const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)\+?=((?:"[^"]*"|'[^']*'|\$?\([^)]*\)|`[^`]*`|\\[^]|[^\s;&|()<>'"`\\])*)/g;
+const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)(?:\[[^\]\s]*\])?\+?=((?:"[^"]*"|'[^']*'|\$?\([^)]*\)|`[^`]*`|\\[^]|[^\s;&|()<>'"`\\])*)/g;
 const LOOPED = /\bfor\s+(\w+)\s+in\s([^;\n]*)/g;
-const REFERENCE = /\$\{?(\w+)/g;
-// These fill a variable from input or from arguments, so any word of the command can end up in it.
+const DEFAULTED = /\$\{(\w+):?=([^}]*)\}/g;
+const REFERENCE = /\$\{?(\w+|[@*])/g;
+// These fill a variable from input or from arguments, so any word of the command can end up in it. So can $1 or $@.
 const FILLS = /\b(?:read|mapfile|readarray|getopts|select|set|printf\s+-v)\b/;
+const IS_ARGUMENT = /^(?:\d+|[@*])$/;
 const HAS_GLOB = /[*?[]/;
+const OPENS_COMMENT = /^\/\*+$/;
+
+/** After the last ) an opener is blanked, since each one would scan to the end. */
+function assignments(text) {
+  const end = text.lastIndexOf(")") + 1;
+  return (text.slice(0, end) + text.slice(end).replaceAll("(", " ")).matchAll(ASSIGNED);
+}
 
 /** What a command puts in its variables. Gives the values for a name, and for the text of an expansion. */
 function givenValues(texts, namesPart) {
   const values = new Map();
   const sources = new Map();
   const put = (map, name, item) => map.set(name, (map.get(name) ?? new Set()).add(item));
-  // A pattern without a letter, such as the start of a comment, is not taken from the words of another command.
   const wordsIn = (text) =>
     expandHomeAll(text)
       .replace(/["'\\]/g, "")
       .replace(REFERENCE, " ")
       .split(NOT_IN_PATH)
       .map(expandHome)
-      .filter((word) => namesPart(word) || (HAS_GLOB.test(word) && /\w/.test(word)));
+      .filter((word) => namesPart(word) || (HAS_GLOB.test(word) && !OPENS_COMMENT.test(word)));
   const add = (name, raw) => {
     const value = expandHome(raw.replace(/["'\\]/g, ""));
     if (/[$`(]/.test(value)) {
@@ -1047,17 +1055,19 @@ function givenValues(texts, namesPart) {
     } else if (HAS_GLOB.test(value) || namesPart(value)) put(values, name, value);
   };
   for (const text of texts) {
-    for (const [, name, value] of text.matchAll(ASSIGNED)) add(name, value);
+    for (const [, name, value] of [...assignments(text), ...text.matchAll(DEFAULTED)]) add(name, value);
     for (const [, name, list] of text.matchAll(LOOPED)) for (const value of list.split(/\s+/)) add(name, value);
   }
   const fills = texts.some((text) => FILLS.test(text));
-  const anyWord = fills ? [...new Set(texts.flatMap(wordsIn))].filter(namesPart) : [];
+  let anyWord;
   const known = new Map();
   const ofName = (name) => {
     if (known.has(name)) return known.get(name);
     const names = new Set([name]);
     for (const next of names) for (const other of sources.get(next) ?? []) names.add(other);
-    const found = new Set(anyWord);
+    const isOpen = fills || [...names].some((next) => IS_ARGUMENT.test(next));
+    if (isOpen) anyWord ??= [...new Set(texts.flatMap(wordsIn))].filter(namesPart);
+    const found = new Set(isOpen ? anyWord : []);
     for (const next of names) for (const value of values.get(next) ?? []) found.add(value);
     known.set(name, found);
     spend(names.size + found.size);

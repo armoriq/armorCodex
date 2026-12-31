@@ -669,7 +669,9 @@ test("a variable target is not taken as a protected file when cwd is the home di
     'ls ~/.*; rm -rf "$tmpfile"',
     'tmp=$(mktemp -d); git commit -m "mention .codex"; rm -rf "$tmp"',
     'git ls-files | while read f; do rm "$f"; done',
-    "x=$y; y=$x; rm $x"
+    "x=$y; y=$x; rm $x",
+    'clean() { rm -rf "$1"; }; clean dist',
+    'rm $(grep -l "/*" a.c)'
   ]) {
     assert.equal(await toolDecision("Bash", { command }, home), "allow", command);
   }
@@ -692,6 +694,10 @@ test("a variable is read as what the command puts in it", async () => {
     'set -- .codex; rm -rf "$@"',
     "x=(.npm .codex); rm -rf ${x[1]}",
     "rm -rf $(echo .cod*)",
+    "rm -rf $(echo .??*)",
+    "x[0]=.codex; rm -rf ${x[0]}",
+    ": ${x:=.codex}; rm -rf $x",
+    'clean() { d=$1; rm -rf "$d"; }; clean .codex',
     "x=.codex; rm -rf ${y:-$x}"
   ]) {
     assert.equal(await decision(command, home), "deny", command);
@@ -725,7 +731,7 @@ test("a check stays within its limits of time and memory", () => {
     const range = "echo {100000000000000000..100000000000000016}";
     const commands = [
       range, "rm " + kept + "; " + range, long("echo", " ") + '"', long("cat ", "<("), long("rm ", "["), long("find . ", "\${", 300_000), long("cd ", "-L "),
-      steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
+      steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), long("rm $x ", "x=(", 120_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
     ];
     const answers = commands.map((command) => answer(() => writesProtectedPath(command, "/work", [kept])));
     for (const command of commands) answer(() => shellPathOperands(command));
