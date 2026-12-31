@@ -193,7 +193,7 @@ test("the shell check is bounded and still answers at the size limit", async () 
   const fill = (unit, start = "") => (start + unit.repeat(limit)).slice(0, limit);
   const started = performance.now();
   for (const command of [
-    fill("cd a;"),
+    fill("cd a;cd ..;"),
     `echo a${" ".repeat(limit - 10)}b`,
     fill("$("),
     fill("${"),
@@ -232,6 +232,59 @@ test("a path longer than the system allows is still checked", async () => {
 test("a glob with many stars or a broken class is answered", async () => {
   assert.equal(await toolDecision("Bash", { command: `rm ${data()}/${"*".repeat(3)}p${"*o*l".repeat(6)}*` }), "deny");
   assert.equal(await toolDecision("Bash", { command: "rm build/[z-a] [[[" }), "allow");
+});
+
+test("bracket and star patterns match as bash and zsh read them", async () => {
+  for (const pattern of [
+    "hook[s/].json",
+    "[/[gh]ooks.json",
+    "hook[!/x].json",
+    'hook[s"]"].json',
+    "hook[s\\]].json",
+    "hook[!]x].json",
+    `hook[x"]["y"s"].json`,
+    "hook[[:alpha:]].json",
+    "**/hooks.json",
+    "a[b/]c/../hooks.json"
+  ]) {
+    assert.equal(await decision(`rm ~/.codex/${pattern}`), "deny", pattern);
+  }
+  const folder = data().slice(0, -1);
+  for (const command of [`rm -rf ${folder}?/`, `rm ${folder}?/notes.txt`, `rm ${folder}[a-z/]/x`, "cp /tmp/hook[s/].json ~/.codex/"]) {
+    assert.equal(await decision(command), "deny", command);
+  }
+  for (const command of [
+    "rm 'app/[[...slug]]/page.tsx'",
+    "rm app/[a]/[b]/page.tsx",
+    "rm -rf ~/**/node_modules",
+    "rm ~/[[:alpha:]]*.tmp",
+    "rm ~/.codex/[abc].txt",
+    `node -e "a['b/c']; import('../../y')"`
+  ]) {
+    assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("lines joined by a backslash and quotes in comments are read as a shell reads them", async () => {
+  for (const command of [
+    "rm ~/.cod\\\nex/hooks.json",
+    'rm "$HOME/.cod\\\nex/hooks.json"',
+    "sh -c 'rm ~/.cod\\\nex/hooks.json'",
+    "cp notes.txt ~/.codex/hooks.json \\\n",
+    "node scripts/armor-policy-\\\ncommands.mjs",
+    "echo a # don't\nrm ~/.codex/hooks.json\necho 'b'"
+  ]) {
+    assert.equal(await decision(command), "deny", command);
+  }
+  for (const command of ["cp a.txt \\\n  b.txt", "echo 'a\\\nb' > notes.txt", "echo a#b # it's fine"]) {
+    assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("a folder too deep to resolve is refused", async () => {
+  const deep = `${"n".repeat(250)}/`.repeat(9);
+  assert.equal(await decision(`cd ${workDir}/${deep}; cd ${deep}; rm ${"../".repeat(18)}notes.txt`), "deny");
+  assert.equal(await decision(`cd ${workDir}/${deep}; rm notes.txt`), "allow");
 });
 
 test("the guard matches through a symlinked temp directory", async () => {

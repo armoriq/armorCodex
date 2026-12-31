@@ -9,7 +9,8 @@ All notable changes to ArmorCodex are recorded here. Format follows [Keep a Chan
 ### Fixed
 - Local rules read the full tool input.
 - The shell check takes bounded time. A command over 131,072 characters is refused with a reason.
-- The installer sets `onFailure: "block"` on the PreToolUse and PermissionRequest hooks. Older Codex versions ignore it.
+- The shell check reads bracket patterns, `**`, joined lines and comments the way bash and zsh do.
+- The installer sets `onFailure: "block"` on the PreToolUse and PermissionRequest hooks. Codex versions without that setting ignore it. If the hook cannot start, for example because `node` is missing, Codex refuses calls until it can.
 - A policy file with a rule that cannot be read denies tool calls and says why.
 
 ## [0.4.1] - 2026-12-31
