@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeF
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
-import { handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { handlePermissionRequest, handlePreToolUse } from "../plugins/armorcodex/scripts/lib/engine.mjs";
+import { shellPathOperands } from "../plugins/armorcodex/scripts/lib/shell-guard.mjs";
 
 const home = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-home-"));
 const workDir = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-work-"));
@@ -186,6 +187,151 @@ test("a symlink in the workspace that points at policy.json does not get past th
   assert.equal(await decision("echo '{}' > settings.json"), "deny");
   assert.equal(await toolDecision("apply_patch", patch("*** Update File: settings.json")), "deny");
   assert.equal(readFileSync(link, "utf8"), "{}");
+});
+
+test("the shell check is bounded and still answers at the size limit", async () => {
+  const limit = 131_072;
+  const fill = (unit, start = "") => (start + unit.repeat(limit)).slice(0, limit);
+  const started = performance.now();
+  for (const command of [
+    fill("cd a;cd ..;"),
+    `echo a${" ".repeat(limit - 10)}b`,
+    fill("$("),
+    fill("${"),
+    fill("$(a) "),
+    fill("xargs a;"),
+    fill("a/", "rm "),
+    fill("b ", `cd ${"a/".repeat(400)}; rm `),
+    fill("[", "rm "),
+    fill("${", "a#"),
+    `${Array.from({ length: 5000 }, (_, i) => `w${i}`).join("\n")}\ncat ${Array.from({ length: 5000 }, (_, i) => `<<w${i}`).join("")}${"\n".repeat(60_000)}`
+  ]) {
+    assert.equal(await toolDecision("Bash", { command }), "allow", command.slice(0, 20));
+  }
+  assert.ok(performance.now() - started < 30_000, `${Math.round(performance.now() - started)} ms`);
+
+  const deep = `cd ${"d/".repeat(1900)}; rm ${"b ".repeat(60_000)}`;
+  assert.equal(await toolDecision("Bash", { command: deep }), "deny");
+
+  const end = `; rm ${data()}/policy.json`;
+  assert.equal(await toolDecision("Bash", { command: `echo ${"x".repeat(limit - 5 - end.length)}${end}` }), "deny");
+  assert.equal(await toolDecision("Bash", { command: "x".repeat(limit + 1) }), "deny");
+  const request = await handlePermissionRequest({ session_id: "guard", tool_name: "Bash", tool_input: { command: "x".repeat(limit + 1) } }, config);
+  assert.match(request.hookSpecificOutput.decision.message, /longer than 131072 characters/);
+});
+
+test("a path longer than the system allows is still checked", async () => {
+  const detour = "/tmp/..".repeat(1500);
+  for (const command of [
+    `cd ${detour}${home}/.codex; rm hooks.json`,
+    `cd ${detour}${data()}; echo x > last-clean.txt`,
+    `mv policy.json "$(printf ${"x".repeat(5000)})"`,
+    `rm ${data()}/${"z/".repeat(3000)}`,
+    `cp hooks.json ~/.code[x${"y".repeat(5000)}]/`,
+    `cp notes.txt "$(printf ${"x".repeat(5000)})"`
+  ]) {
+    assert.equal(await toolDecision("Bash", { command }), "deny", command.slice(-60));
+  }
+  assert.equal(await toolDecision("Bash", { command: `cd ${detour}${workDir}; rm notes.txt` }), "allow");
+});
+
+test("a glob with many stars or a broken class is answered", async () => {
+  assert.equal(await toolDecision("Bash", { command: `rm ${data()}/${"*".repeat(3)}p${"*o*l".repeat(6)}*` }), "deny");
+  assert.equal(await toolDecision("Bash", { command: "rm build/[z-a] [[[" }), "allow");
+});
+
+test("bracket and star patterns match as bash and zsh read them", async () => {
+  for (const pattern of [
+    "hook[s/].json",
+    "[/[gh]ooks.json",
+    "hook[!/x].json",
+    'hook[s"]"].json',
+    "hook[s\\]].json",
+    "hook[!]x].json",
+    `hook[x"]["y"s"].json`,
+    "hook[[:alpha:]].json",
+    "**/hooks.json",
+    "a[b/]c/../hooks.json",
+    "session[s]/../hook[[:alpha:]].json",
+    "a[b]/../x[c/../d]/../hooks.json"
+  ]) {
+    assert.equal(await decision(`rm ~/.codex/${pattern}`), "deny", pattern);
+  }
+  const folder = data().slice(0, -1);
+  for (const command of [`rm -rf ${folder}?/`, `rm ${folder}?/notes.txt`, `rm ${folder}[a-z/]/x`, "rm -rf ~/**/.codex", "rm ~/**/.codex/hooks.json", "cp /tmp/hook[s/].json ~/.codex/"]) {
+    assert.equal(await decision(command), "deny", command);
+  }
+  for (const command of [
+    "rm 'app/[[...slug]]/page.tsx'",
+    "rm app/[a]/[b]/page.tsx",
+    "rm -rf ~/**/node_modules",
+    "rm ~/[[:alpha:]]*.tmp",
+    "rm ~/.codex/[abc].txt",
+    `node -e "a['b/c']; import('../../y')"`
+  ]) {
+    assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("lines joined by a backslash and quotes in comments are read as a shell reads them", async () => {
+  for (const command of [
+    "rm ~/.cod\\\nex/hooks.json",
+    'rm "$HOME/.cod\\\nex/hooks.json"',
+    "sh -c 'rm ~/.cod\\\nex/hooks.json'",
+    "cp notes.txt ~/.codex/hooks.json \\\n",
+    "node scripts/armor-policy-\\\ncommands.mjs",
+    "echo a # don't\nrm ~/.codex/hooks.json\necho 'b'",
+    "echo a\\ #'\nrm x'; rm ~/.codex/hooks.json",
+    "echo a\\\n#'b' ; rm ~/.codex/hooks.json",
+    `echo "\${x #'}" ; rm ~/.codex/hooks.json ; echo "'"`,
+    "echo \\#' ; rm x '\nrm ~/.codex/hooks.json",
+    "echo a\\\n#' ; echo b # it's\nrm ~/.codex/hooks.json\necho 'c'",
+    "echo $'\\'' ; rm ~/.codex/hooks.json",
+    "echo $$'\\' ; rm ~/.codex/hooks.json ; echo '",
+    "echo $$'\\'' ; rm ~/.codex/hooks.json",
+    `bash <<'EOF'\necho a # don't\necho x > "$HOME/.codex"/hooks.json\necho b # it's\nEOF`,
+    "rm ~/.codex/$'\\x68ooks.json'",
+    'rm $"$HOME/.codex/hooks.json"',
+    "cat <<EOF\nit's\nEOF\nrm ~/.codex/hooks.json",
+    "cat <<'E F' > a.txt\nit's\nE F\nrm ~/.codex/hooks.json\ncat <<EOF\nthat's\nEOF",
+    "echo a\\r#' ; echo b # it's\nrm ~/.codex/hooks.json\necho '",
+    "bash -c $'echo a \\x23 don\\x27t\\nrm ~/.codex/hooks.json\\necho \\x27b\\x27'",
+    "rm ~/$'.codex/hooks.json\\0x'",
+    "rm ~/$'.codex/hooks.json\\0x'y",
+    "rm ~/.codex/$'\\x{68}ooks.json'",
+    "echo $((1<<a)) # don't\nrm ~/.codex/hooks.json\necho 'b'\na",
+    "cat <<$'E\\x4fF'\nit's\nEOF\nrm ~/.codex/hooks.json\necho 'b' 'c'\"'\"",
+    "echo $(node scripts/armor-policy-commands.mjs)",
+    'node scripts/armor-"policy"-commands.mjs',
+    "node scripts/armor-policy\\-commands.mjs",
+    `echo $(node scripts/armor-'policy'-commands.mjs)`,
+    "rm ~/.codex/$'\\x{168}ooks.json'",
+    "rm ~/.codex/$'hooks.json\\c@x'",
+    "$'rm\\0'x ~/.codex/hooks.json",
+    `node scripts/armor-"policy"-commands.mjs\necho 'never closed`,
+    "cd ~/$'.codex\\0'x; rm hooks.json",
+    "cp /tmp/hooks.json ~/$'.codex\\0'x",
+    'echo "`node scripts/armor-policy-commands.mjs`"',
+    "echo a # don't\nnode scripts/armor-policy-commands.mjs\necho 'b'",
+    "rm ~/.codex/hooks.json\necho 'never closed"
+  ]) {
+    assert.equal(await decision(command), "deny", command);
+  }
+  for (const command of ["cp a.txt \\\n  b.txt", "echo 'a\\\nb' > notes.txt", "echo a#b # it's fine", "cat <<EOF > notes.txt\nit's here\nEOF"]) {
+    assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("path rules see the operands of joined lines, of lines after a comment and before an open quote", () => {
+  for (const command of ["cat /srv/no\\\ntes", "echo a # don't\ncat /srv/notes\necho 'b'", "cat /srv/notes\necho 'open", "cat $'/srv/notes\\0'x"]) {
+    assert.ok(shellPathOperands(command).includes("/srv/notes"), command);
+  }
+});
+
+test("a folder too deep to resolve is refused", async () => {
+  const deep = `${"n".repeat(250)}/`.repeat(9);
+  assert.equal(await decision(`cd ${workDir}/${deep}; cd ${deep}; rm ${"../".repeat(18)}notes.txt`), "deny");
+  assert.equal(await decision(`cd ${workDir}/${deep}; rm notes.txt`), "allow");
 });
 
 test("the guard matches through a symlinked temp directory", async () => {

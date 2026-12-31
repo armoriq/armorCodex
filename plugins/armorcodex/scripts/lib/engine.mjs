@@ -162,6 +162,14 @@ function hostPaths() {
   return [defaultInstallHome(), path.join(codexHome, "config.toml"), path.join(codexHome, "hooks.json")];
 }
 
+// Linux refuses a longer single argument (MAX_ARG_STRLEN), so such a command could not run there.
+const MAX_COMMAND_CHARS = 131_072;
+
+function commandTooLongReason(toolName, toolInput) {
+  if (normalizeToolName(toolName) !== "bash" || !(toolInput?.command?.length > MAX_COMMAND_CHARS)) return "";
+  return `ArmorCodex: this command is longer than ${MAX_COMMAND_CHARS} characters, so it cannot be checked. Write the content to a file with apply_patch, then run a short command on it.`;
+}
+
 function protectedWriteReason(norm, toolInput, cwd, config) {
   const protectedPaths = [
     config.dataDir,
@@ -181,11 +189,11 @@ function protectedWriteReason(norm, toolInput, cwd, config) {
   }
   if (norm === "apply_patch") {
     const names = new Set(protectedPaths.map((entry) => path.basename(entry)));
-    const hit = patchTargets(toolInput).some((target) => {
-      const everyPath = [...protectedPaths, ...exactPaths];
-      if (path.isAbsolute(target)) return isProtectedPath(target, everyPath);
-      return cwd ? isProtectedPath(path.resolve(cwd, target), everyPath) : names.has(path.basename(target));
-    });
+    const targets = patchTargets(toolInput);
+    const placed = targets.filter((target) => cwd || path.isAbsolute(target)).map((target) => path.resolve(cwd ?? "/", target));
+    const hit =
+      isProtectedPath(placed, [...protectedPaths, ...exactPaths]) ||
+      (!cwd && targets.some((target) => !path.isAbsolute(target) && names.has(path.basename(target))));
     if (hit) {
       return "ArmorCodex: apply_patch cannot change ArmorCodex policy, state or credential files, or Codex's hook settings. Use policy_update, which stages a change for the user to confirm.";
     }
@@ -246,16 +254,27 @@ async function decideV2OrBlock(config, toolName, toolInput, workspace) {
   }
 }
 
+/** What the local rules see: the input as Codex sent it. Text on its own can still match a rule. */
+const ruleInput = (toolInput) => (isPlainObject(toolInput) ? toolInput : toolInput == null ? {} : { input: toolInput });
+
+function evaluateLocalOrBlock(policy, toolName, toolParams) {
+  try {
+    return evaluatePolicy({ policy, toolName, toolParams });
+  } catch (error) {
+    return { allowed: false, effect: "forbid", reason: `local-policy-error: ${error instanceof Error ? error.message : error}` };
+  }
+}
+
 /** The org's v2 policy and the local policy file, strictest wins. */
 async function decidePolicy(input, config, toolName, toolInput, { logShadows = true } = {}) {
-  // v2 rules see the raw input: sanitizeParams truncates long values a rule could miss.
+  // Both see the whole input. sanitizeParams is only for what is logged and sent.
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
   const v2 = await decideV2OrBlock(config, toolName, input.tool_input, cwd);
   if (logShadows && v2?.shadow?.length) {
     await logShadow(config, toolName, input.session_id, v2.shadow, v2.verdict ?? "allow");
   }
   const policyState = await loadPolicyState(config.policyFile);
-  const local = evaluatePolicy({ policy: policyState.document, toolName, toolParams: toolInput });
+  const local = evaluateLocalOrBlock(policyState.document, toolName, toolInput);
   return { policyState, decision: combinePolicyDecisions(v2, local) };
 }
 
@@ -473,7 +492,9 @@ export async function handleUserPromptSubmit(input, config) {
 export async function handlePreToolUse(input, config) {
   const sessionId = typeof input.session_id === "string" ? input.session_id : "";
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = ruleInput(input.tool_input);
+  // The plan checks keep comparing the shortened copy, as before.
+  const plannedInput = sanitizeParams(input.tool_input, config.sanitize);
   if (!toolName) {
     // Missing tool_name on a PreToolUse event means the payload shape is
     // unexpected. Fail-closed in enforce mode instead of silently allowing.
@@ -506,7 +527,7 @@ export async function handlePreToolUse(input, config) {
   }
 
   const cwd = typeof input.cwd === "string" && input.cwd ? input.cwd : null;
-  const protectedWrite = protectedWriteReason(norm, input.tool_input, cwd, config);
+  const protectedWrite = commandTooLongReason(toolName, input.tool_input) || protectedWriteReason(norm, input.tool_input, cwd, config);
   if (protectedWrite) return blockAndAudit(input, config, protectedWrite);
 
   const gate = await postureGate(input, config, toolName);
@@ -607,7 +628,7 @@ export async function handlePreToolUse(input, config) {
     const tokenCheck = checkIntentTokenPlan({
       intentTokenRaw,
       toolName,
-      toolParams: toolInput
+      toolParams: plannedInput
     });
     if (tokenCheck.matched) {
       tokenCheckMatched = true;
@@ -640,7 +661,7 @@ export async function handlePreToolUse(input, config) {
     const localCheck = checkToolAgainstPlan({
       plan: localPlan,
       toolName,
-      toolInput
+      toolInput: plannedInput
     });
     if (localCheck.allowed) {
       localPlanMatched = true;
@@ -679,10 +700,12 @@ export async function handlePreToolUse(input, config) {
 
 export async function handlePermissionRequest(input, config) {
   const toolName = typeof input.tool_name === "string" ? input.tool_name : "";
-  const toolInput = sanitizeParams(input.tool_input, config.sanitize);
+  const toolInput = ruleInput(input.tool_input);
   if (!toolName || config.orgMonitor) {
     return null;
   }
+  const tooLong = commandTooLongReason(toolName, input.tool_input);
+  if (tooLong) return denyPermissionRequest(tooLong);
 
   const { decision } = await decidePolicy(input, config, toolName, toolInput, { logShadows: false });
   if (decision.verdict === "hold") {
