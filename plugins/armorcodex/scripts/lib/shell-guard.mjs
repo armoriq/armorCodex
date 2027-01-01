@@ -1372,8 +1372,25 @@ function writesOneOf(command, folders, check, depth) {
 
 const ARMORIQ_CLI = /(^|\/)armoriq(-dev)?(@[^/]*)?$|@armoriq\/sdk/;
 const RUNNERS = new Set([...INTERPRETERS, "bunx", "npm", "pnpm", "yarn"]);
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+// These name a package without running it.
+const NAMES_PACKAGE = new Set(["install", "i", "add", "ci", "update", "up", "remove", "rm", "uninstall", "view", "info", "show", "ls", "list", "outdated", "why", "audit", "pack"]);
 
-/** `armoriq logout`, through npx, node, a wrapper or a nested shell. An argument the shell fills in counts. */
+/** A shell that reads its commands from a pipe or a here-string: it has -s, or no script and no -c. */
+function readsCommands([name, ...args]) {
+  if (!SHELLS.has(path.basename(name ?? ""))) return false;
+  const operands = args.filter((arg, i) => !/^[-+]/.test(arg) && !/^[-+][a-zA-Z]*[oO]$/.test(args[i - 1] ?? ""));
+  return args.some((arg) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg)) || (!operands.length && !args.some((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)));
+}
+
+/** Whether these words after the CLI sign out. A word the shell fills in counts only where the subcommand can be. */
+function namesSignOut(args) {
+  if (args.includes("logout")) return true;
+  const literal = args.findIndex((word) => !/^-/.test(word) && !/[$`]/.test(word));
+  return args.slice(0, literal === -1 ? args.length : literal).some((word) => /[$`]/.test(word));
+}
+
+/** `armoriq logout`, through npx, node, a wrapper or a nested shell. A subcommand the shell fills in counts. */
 export function signsOut(command) {
   charsRead = 0;
   const done = new Set();
@@ -1390,16 +1407,19 @@ function runsSignOut(command, depth, done) {
   const named = /armoriq/.test(words) && /logout/.test(words);
   if (named && !complete) return true;
   const commands = simpleCommands(tokens);
-  // A shell with no script argument reads its commands from a pipe or a here-string.
-  if (named && commands.some(({ argv }) => SHELLS.has(path.basename(unwrap(argv).argv.at(-1) ?? "")))) return true;
+  if (named && commands.some(({ argv }) => {
+    const { argv: cmd } = unwrap(argv);
+    return readsCommands(cmd) || SHELLS.has(path.basename(cmd.at(-1) ?? "")) || /^[$`]/.test(cmd[0] ?? "") || (cmd[0] === "eval" && cmd.some((word) => /[$`]/.test(word)));
+  })) return true;
   const runs = commands.some(({ argv, redirects }) => {
     const { argv: cmd, stdin } = unwrap(argv);
     if (named && hidesCommand(argv, cmd)) return true;
     const cli = cmd.findIndex((word) => ARMORIQ_CLI.test(word));
-    if (cli === 0 || (cli > 0 && RUNNERS.has(path.basename(cmd[0])))) {
-      if (stdin || cmd.slice(cli + 1).some((word) => word === "logout" || /[$`]/.test(word))) return true;
+    const runner = path.basename(cmd[0] ?? "");
+    const onlyNamed = PACKAGE_MANAGERS.has(runner) && NAMES_PACKAGE.has(cmd.slice(1).find((word) => !word.startsWith("-")));
+    if (cli === 0 || (cli > 0 && RUNNERS.has(runner) && !onlyNamed)) {
+      if (stdin || namesSignOut(cmd.slice(cli + 1))) return true;
     }
-    if (/^[$`]/.test(cmd[0] ?? "") && cmd.includes("logout") && words.includes("armoriq")) return true;
     return inside(innerCommands(cmd, redirects));
   });
   if (runs) return true;

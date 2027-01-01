@@ -705,11 +705,20 @@ test("the agent cannot sign out of ArmorIQ, and other commands that name it run"
     'echo "$(echo "$(armoriq logout)")"',
     "cat <(armoriq logout)",
     "armoriq logout # done",
+    "echo 'armoriq logout' | sh -e",
+    "echo 'armoriq logout' | bash -s",
+    "echo 'armoriq logout' | bash -o pipefail",
+    "bash -x <<< 'armoriq logout'",
+    "x='armoriq logout'; $x",
+    "x='armoriq logout'; eval $x",
+    "armoriq --product armorcodex logout",
+    "armoriq $SUBCOMMAND",
+    "npm exec armoriq logout",
     "armoriq logout\necho 'never closed"
   ]) {
     assert.equal(await decide(command), "deny", command);
   }
-  for (const command of ["armoriq status", "rg armoriq $PWD", "echo armoriq logout", "git commit -m 'armoriq logout'", "echo hi # armoriq is fine, no logout here", "npm logout", "npm install @armoriq/sdk"]) {
+  for (const command of ["armoriq status", "rg armoriq $PWD", "echo armoriq logout", "git commit -m 'armoriq logout'", "echo hi # armoriq is fine, no logout here", "npm logout", "npm install @armoriq/sdk", "npm install @armoriq/sdk --prefix $DIR", "npm --silent view @armoriq/sdk $FIELD", "armoriq status --dir $PWD", "armoriq login --product $P", "echo 'armoriq logout' | sh notes.sh", "x='armoriq logout'; echo $x"]) {
     assert.equal(await decide(command), "allow", command);
   }
 });
