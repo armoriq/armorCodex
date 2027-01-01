@@ -130,8 +130,7 @@ async function readStoredPolicy(policyFilePath) {
   try {
     text = await readFile(policyFilePath, "utf8");
   } catch (error) {
-    if (error?.code === "ENOENT") return {};
-    throw error;
+    return error?.code === "ENOENT" ? {} : null;
   }
   try {
     const raw = JSON.parse(text);
