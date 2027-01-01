@@ -62,7 +62,7 @@ test("losing the login does not leave Block; a machine last in Monitor or never 
 test("a login file that cannot be read is not taken for signed out", (t) => {
   const home = tempHome(t);
   fs.mkdirSync(path.join(home, ".armoriq"), { mode: 0o700 });
-  for (const content of ["{ not json", "", "null", "{}", '{"version":2}', '{"version":2,"profiles":null}']) {
+  for (const content of ["{ not json", "", "null", "{}", '{"version":2}', '{"version":2,"profiles":null}', '{"version":2,"profiles":[]}']) {
     fs.writeFileSync(path.join(home, ".armoriq", "credentials.json"), content, { mode: 0o600 });
     assert.equal(configIn(home).mode, "enforce", JSON.stringify(content));
   }

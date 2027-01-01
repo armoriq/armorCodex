@@ -1375,14 +1375,23 @@ const RUNNERS = new Set([...INTERPRETERS, "bunx", "npm", "pnpm", "yarn"]);
 const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 // These name a package without running it.
 const NAMES_PACKAGE = new Set(["install", "i", "add", "ci", "update", "up", "remove", "rm", "uninstall", "view", "info", "show", "ls", "list", "outdated", "why", "audit", "pack"]);
-const RUNS_PACKAGE = new Set(["exec", "x", "dlx", "run"]);
+const WITHOUT_VALUE = /^(?:--silent|-s|--quiet|-q|--global|-g|--json|--yes|-y)$/;
+const RUNS_CODE = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "python3", "perl", "ruby"]);
+const INLINE_CODE = /^(?:-[a-zA-Z]*[cep]|--eval(?:=.*)?|--print(?:=.*)?|eval|-)$/s;
+// The CLI and the subcommand as words, not as parts of a path such as ~/work/armoriq or logout.ts.
+const NAMES_CLI = /(?:^|[^\w./-]|\bbin\/)armoriq(?:-dev)?(?![\w./-])|@armoriq\/sdk/;
+const NAMES_LOGOUT = /(?<![\w./-])logout(?![\w./-])/;
+const MOVES = /\b(?:cd|pushd)[ \t]+\S+/g;
 const OTHER_SUBCOMMANDS = new Set(["status", "login", "whoami", "orgs", "switch-org", "policy", "version", "help"]);
 const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/)|proc\/self\/fd\/)/;
 
 /** A shell that reads its commands from a pipe or a here-string: it has -s, or no script and no -c. */
 function readsCommands([name, ...args]) {
-  if (args.some((arg) => INPUT_FILE.test(arg)) && (SHELLS.has(path.basename(name)) || name === "source" || name === ".")) return true;
-  if (!SHELLS.has(path.basename(name ?? ""))) return false;
+  const isSource = name === "source" || name === ".";
+  if (!isSource && !SHELLS.has(path.basename(name ?? ""))) return false;
+  if (args.some((arg) => INPUT_FILE.test(path.posix.normalize(arg).replace(/^\/+/, "/")))) return true;
+  // The file of a source <(...) is not among its words.
+  if (isSource) return !args.length;
   const operands = args.filter((arg, i) => !/^[-+]/.test(arg) && !/^(?:[-+][a-zA-Z]*[oO]|--(?:rcfile|init-file))$/.test(args[i - 1] ?? ""));
   return args.some((arg) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg)) || (!operands.length && !args.some((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)));
 }
@@ -1407,21 +1416,23 @@ function runsSignOut(command, depth, done) {
   const inside = (inner, at = depth + 1) => anyInner(inner, at, (text) => runsSignOut(text, at, done));
   const { tokens, complete } = readTokens(command);
   const words = `${command} ${wordsOf(tokens).flatMap(endings).join(" ")}`;
-  const named = /armoriq/.test(words) && /logout/.test(words);
+  const placeless = words.replace(MOVES, " ");
+  const named = NAMES_CLI.test(placeless) && NAMES_LOGOUT.test(placeless);
   if (named && !complete) return true;
   const commands = simpleCommands(tokens);
   if (named && commands.some(({ argv }) => {
     const { argv: cmd } = unwrap(argv);
-    if (readsCommands(cmd) || SHELLS.has(path.basename(cmd.at(-1) ?? "")) || /^[$`]/.test(cmd[0] ?? "")) return true;
-    return (cmd[0] === "eval" && cmd.some((word) => /[$`]/.test(word))) || (RUNNERS.has(path.basename(cmd[0] ?? "")) && cmd.some((word) => /^[$`]/.test(word)));
+    const name = path.basename(cmd[0] ?? "");
+    if (readsCommands(cmd) || SHELLS.has(path.basename(cmd.at(-1) ?? "")) || /[$`]/.test(cmd[0] ?? "")) return true;
+    if (RUNS_CODE.has(name) && (cmd.length === 1 || cmd.slice(1).some((word) => INLINE_CODE.test(word)))) return true;
+    return RUNNERS.has(name) && cmd.some((word) => /[$`]/.test(word));
   })) return true;
   const runs = commands.some(({ argv, redirects }) => {
     const { argv: cmd, stdin } = unwrap(argv);
     if (named && hidesCommand(argv, cmd)) return true;
     const cli = cmd.findIndex((word) => ARMORIQ_CLI.test(word));
     const runner = path.basename(cmd[0] ?? "");
-    const before = cmd.slice(1, Math.max(cli, 1));
-    const onlyNamed = PACKAGE_MANAGERS.has(runner) && before.some((word) => NAMES_PACKAGE.has(word)) && !before.some((word) => RUNS_PACKAGE.has(word));
+    const onlyNamed = PACKAGE_MANAGERS.has(runner) && NAMES_PACKAGE.has(cmd.slice(1).find((word) => !WITHOUT_VALUE.test(word)));
     if (cli === 0 || (cli > 0 && RUNNERS.has(runner))) {
       const args = cmd.slice(cli + 1);
       if (stdin || args.includes("logout") || (!onlyNamed && fillsSubcommand(args))) return true;
