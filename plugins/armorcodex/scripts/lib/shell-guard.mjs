@@ -67,7 +67,8 @@ const STATE_NAMES = [
   "policy-decisions",
   "tool-starts",
   "usage-live",
-  "credentials.json"
+  "credentials.json",
+  "org-mode.json"
 ];
 const STATE_PATTERN = /^obs-turn\..+\.ndjson$/;
 const POLICY_ADMIN =
@@ -1367,6 +1368,43 @@ function writesOneOf(command, folders, check, depth) {
   const { inner, rest } = readNesting(command);
   const nested = inner.flatMap(unescaped);
   return seen.some((folder) => inside(nested, [folder]) || (rest !== null && inside(unescaped(rest), [folder], depth)));
+}
+
+const ARMORIQ_CLI = /(^|\/)armoriq(-dev)?(@[^/]*)?$|@armoriq\/sdk/;
+const RUNNERS = new Set([...INTERPRETERS, "bunx", "npm", "pnpm", "yarn"]);
+
+/** `armoriq logout`, through npx, node, a wrapper or a nested shell. An argument the shell fills in counts. */
+export function signsOut(command) {
+  charsRead = 0;
+  const done = new Set();
+  return readingsOf(command).some((text) => runsSignOut(text, 0, done));
+}
+
+function runsSignOut(command, depth, done) {
+  if (done.has(command)) return false;
+  done.add(command);
+  spend(command.length);
+  const inside = (inner, at = depth + 1) => anyInner(inner, at, (text) => runsSignOut(text, at, done));
+  const { tokens, complete } = readTokens(command);
+  const words = `${command} ${wordsOf(tokens).flatMap(endings).join(" ")}`;
+  const named = /armoriq/.test(words) && /logout/.test(words);
+  if (named && !complete) return true;
+  const commands = simpleCommands(tokens);
+  // A shell with no script argument reads its commands from a pipe or a here-string.
+  if (named && commands.some(({ argv }) => SHELLS.has(path.basename(unwrap(argv).argv.at(-1) ?? "")))) return true;
+  const runs = commands.some(({ argv, redirects }) => {
+    const { argv: cmd, stdin } = unwrap(argv);
+    if (named && hidesCommand(argv, cmd)) return true;
+    const cli = cmd.findIndex((word) => ARMORIQ_CLI.test(word));
+    if (cli === 0 || (cli > 0 && RUNNERS.has(path.basename(cmd[0])))) {
+      if (stdin || cmd.slice(cli + 1).some((word) => word === "logout" || /[$`]/.test(word))) return true;
+    }
+    if (/^[$`]/.test(cmd[0] ?? "") && cmd.includes("logout") && words.includes("armoriq")) return true;
+    return inside(innerCommands(cmd, redirects));
+  });
+  if (runs) return true;
+  const { inner, rest } = readNesting(command);
+  return inside(inner.flatMap(unescaped)) || (rest !== null && inside(unescaped(rest), depth));
 }
 
 export function invokesPolicyAdmin(command) {

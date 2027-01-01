@@ -37,7 +37,7 @@ import {
   rememberWouldBe,
   takeWouldBe
 } from "./org-mode.mjs";
-import { TooComplexError, invokesPolicyAdmin, isProtectedPath, writesProtectedPath } from "./shell-guard.mjs";
+import { TooComplexError, invokesPolicyAdmin, isProtectedPath, signsOut, writesProtectedPath } from "./shell-guard.mjs";
 import { dropOldPlan, keeperBlockReason, keeperProblem } from "./session-store.mjs";
 import { queueRevoke } from "./keeper-session.mjs";
 import { VERDICT_RANK, decideV2, logShadow } from "./v2-decision.mjs";
@@ -197,6 +197,9 @@ function findProtectedWrite(norm, toolInput, cwd, config) {
     const command = shellCommand(toolInput);
     if (invokesPolicyAdmin(command)) {
       return "ArmorCodex: policy management is human-only. Type `armor policy` at the Codex prompt.";
+    }
+    if (signsOut(command)) {
+      return "ArmorCodex: signing out of ArmorIQ is human-only. Run `armoriq logout` in your own terminal.";
     }
     if (writesProtectedPath(command, cwd, protectedPaths, exactPaths)) {
       return "ArmorCodex: shell commands that write, move or delete ArmorCodex policy, state or credential files, or Codex's hook settings, are blocked. Use policy_update, which stages a change for the user to confirm.";
@@ -386,6 +389,9 @@ export function sessionBanner(config, { unreadable = false, posture = null, mode
     notes.push(
       "Monitor mode: the local policy still blocks; intent drift, org policy blocks and holds, and backend outages are allowed, not blocked"
     );
+  }
+  if (config.keepsBlock) {
+    notes.push("This machine was last signed in to a workspace in Block, so ArmorCodex keeps blocking. Sign in again, or set ARMORCODEX_MODE=monitor");
   }
   if (modeUnconfirmed) {
     notes.push("ArmorIQ has not confirmed this workspace's mode, so ArmorCodex enforces the policy until it answers");
@@ -579,6 +585,14 @@ export async function handlePreToolUse(input, config) {
     return null;
   }
 
+  if (!config.apiKey && !shouldDeny(config)) {
+    // An error further down lets the call run in this mode, and the local rules must still block.
+    const { policyState, decision } = await decidePolicy(input, config, toolName, toolInput);
+    if (decision.verdict === "block") {
+      return denyAndAudit(input, config, policyState.unreadable ? POLICY_UNREADABLE_NOTICE : decision.reason || "ArmorCodex policy denied");
+    }
+  }
+
   let runtimeState = await loadRuntimeState(config.runtimeFile);
   const droppedPlan = await dropOldPlan(config, sessionId, getSession(runtimeState, sessionId));
   if (droppedPlan) runtimeState = await loadRuntimeState(config.runtimeFile);
@@ -683,7 +697,8 @@ export async function handlePermissionRequest(input, config) {
       return withSystemMessage({}, `ArmorIQ: a workspace member approved this ${toolName} call.`);
     }
   }
-  if (decision.verdict !== "allow" && shouldDeny(config)) {
+  const localBlock = decision.verdict === "block" && (decision.record.source !== "v2" || decision.localBlocks);
+  if (localBlock || (decision.verdict !== "allow" && shouldDeny(config))) {
     const reason =
       decision.record.source === "v2"
         ? v2BlockReason(toolName, decision)

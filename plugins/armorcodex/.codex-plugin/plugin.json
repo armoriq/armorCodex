@@ -47,7 +47,7 @@
     "mode": {
       "type": "string",
       "title": "Enforcement Mode",
-      "description": "enforce = block on policy/intent failures (recommended). monitor = log only, never block.",
+      "description": "Used while signed out. monitor (default) = only your local policy blocks. enforce = also block on intent failures. Signed in, the workspace mode decides.",
       "sensitive": false
     },
     "intent_required": {

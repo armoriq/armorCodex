@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parseBoolean, parseInteger, parseList } from "./common.mjs";
 import { plugin } from "./edge.mjs";
-import { orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
+import { lastModeWasBlock, orgModeForced, orgMonitorFor, orgMonitorNoticesFor } from "./org-mode.mjs";
 
 const BACKENDS = {
   production: "https://api.armoriq.ai",
@@ -70,6 +70,7 @@ function pluginOpt(env, pluginKey, legacyKey) {
 }
 
 const PRODUCT = "armorcodex";
+const credentialsFile = () => path.join(homedir(), ".armoriq", "credentials.json");
 
 function savedLogin(backend) {
   try {
@@ -85,13 +86,25 @@ function savedLogin(backend) {
 function flatLogin(backend) {
   if (backend.replace(/\/+$/, "") !== BACKENDS.production) return null;
   try {
-    const doc = JSON.parse(readFileSync(path.join(homedir(), ".armoriq", "credentials.json"), "utf8"));
+    const doc = JSON.parse(readFileSync(credentialsFile(), "utf8"));
     if (doc?.version === 2 || typeof doc?.apiKey !== "string" || !doc.apiKey) return null;
     if (doc.product && doc.product !== PRODUCT) return null;
     if (doc.backend !== undefined && (typeof doc.backend !== "string" || doc.backend.replace(/\/+$/, "") !== BACKENDS.production)) return null;
     return { profile: { apiKey: doc.apiKey, orgId: typeof doc.orgId === "string" ? doc.orgId : "" } };
   } catch {
     return null;
+  }
+}
+
+// The SDK reads a damaged login file, or a damaged profile in it, as no login.
+// That must not turn enforcement off.
+function loginDamaged(backend) {
+  try {
+    const doc = JSON.parse(readFileSync(credentialsFile(), "utf8"));
+    if (doc?.version !== 2) return typeof doc?.apiKey !== "string";
+    return typeof doc.profiles !== "object" || Boolean(doc.profiles?.[`${PRODUCT}@${new URL(backend).host}`]);
+  } catch (error) {
+    return error?.code !== "ENOENT";
   }
 }
 
@@ -106,9 +119,16 @@ export function withLogin(settings, env = process.env) {
     ...login?.profile,
   };
   const tracing = !settings.observabilityDisabled && Boolean(apiKey);
+  // Signed in, the workspace mode decides, so its Block must find "enforce" here.
+  const signedOut = !apiKey && !loginDamaged(settings.backendEndpoint);
+  // Losing the login must not be a way out of a workspace in Block.
+  const keepsBlock = signedOut && !settings.mode && lastModeWasBlock(settings.dataDir);
+  const defaultMode = signedOut && !keepsBlock && !orgModeForced(env) ? "monitor" : "enforce";
   const orgMonitor = Boolean(apiKey) && orgMonitorFor({ ...settings, apiKey }, env);
   return {
     ...settings,
+    mode: settings.mode ?? defaultMode,
+    keepsBlock,
     ...(orgMonitor && {
       intentRequired: false,
       planningEnabled: false,
@@ -139,9 +159,7 @@ export function loadConfig(env = process.env) {
 }
 
 export function loadSettings(env = process.env) {
-  const mode = (
-    pluginOpt(env, "MODE", "ARMORCODEX_MODE") || "enforce"
-  ).toLowerCase();
+  const mode = pluginOpt(env, "MODE", "ARMORCODEX_MODE").toLowerCase();
   const { backendEndpoint, proxyEndpoint, csrgEndpoint } = resolveEndpoints(env);
 
   // Data directory: prefer plugin-injected storage, then
@@ -178,7 +196,8 @@ export function loadSettings(env = process.env) {
   );
 
   const settings = {
-    mode: mode === "monitor" ? "monitor" : "enforce",
+    // Null when unset: withLogin picks the default, which depends on the login.
+    mode: mode ? (mode === "monitor" ? "monitor" : "enforce") : null,
     dataDir,
     policyFile,
     runtimeFile,
