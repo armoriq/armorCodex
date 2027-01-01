@@ -1377,11 +1377,12 @@ const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const NAMES_PACKAGE = new Set(["install", "i", "add", "ci", "update", "up", "remove", "rm", "uninstall", "view", "info", "show", "ls", "list", "outdated", "why", "audit", "pack"]);
 const WITHOUT_VALUE = /^(?:--silent|-s|--quiet|-q|--global|-g|--json|--yes|-y)$/;
 const RUNS_CODE = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "python3", "perl", "ruby"]);
-const INLINE_CODE = /^(?:-[a-zA-Z]*[cep]|--eval(?:=.*)?|--print(?:=.*)?|eval|-)$/s;
-// The CLI and the subcommand as words, not as parts of a path such as ~/work/armoriq or logout.ts.
-const NAMES_CLI = /(?:^|[^\w./-]|\bbin\/)armoriq(?:-dev)?(?![\w./-])|@armoriq\/sdk/;
+const INLINE_CODE = /^(?:-[a-zA-Z]*[cepE]|--(?:eval|print)(?:=|$)|eval$)/;
+// The CLI and the subcommand as words, not inside a name such as armoriq/app or logout.ts.
+const NAMES_CLI = /(?<![\w.-])armoriq(?:-dev)?(?![\w./-])|@armoriq\/sdk/;
 const NAMES_LOGOUT = /(?<![\w./-])logout(?![\w./-])/;
-const MOVES = /\b(?:cd|pushd)[ \t]+\S+/g;
+// A folder can have the name of the CLI.
+const MOVES = /(?:\b(?:cd|pushd)|(?<!\S)-C)[ \t]+[^\s;&|()<>'"`]+/g;
 const OTHER_SUBCOMMANDS = new Set(["status", "login", "whoami", "orgs", "switch-org", "policy", "version", "help"]);
 const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/)|proc\/self\/fd\/)/;
 
@@ -1424,7 +1425,7 @@ function runsSignOut(command, depth, done) {
     const { argv: cmd } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");
     if (readsCommands(cmd) || SHELLS.has(path.basename(cmd.at(-1) ?? "")) || /[$`]/.test(cmd[0] ?? "")) return true;
-    if (RUNS_CODE.has(name) && (cmd.length === 1 || cmd.slice(1).some((word) => INLINE_CODE.test(word)))) return true;
+    if (RUNS_CODE.has(name) && (cmd.slice(1).every((word) => word.startsWith("-")) || cmd.slice(1).some((word) => INLINE_CODE.test(word)))) return true;
     return RUNNERS.has(name) && cmd.some((word) => /[$`]/.test(word));
   })) return true;
   const runs = commands.some(({ argv, redirects }) => {
