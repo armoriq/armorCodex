@@ -730,6 +730,13 @@ test("the agent cannot sign out of ArmorIQ, and other commands that name it run"
     "echo './node_modules/.bin/armoriq logout' | sh",
     "echo './armoriq logout' | sh",
     "echo 'cd /tmp;armoriq logout' | sh",
+    "echo 'A=cd armoriq logout' | sh",
+    "bash <<< 'A=pushd armoriq logout'",
+    'set -C armoriq logout; "$@"',
+    `python3.12 -c 'import os; os.system("armoriq logout")'`,
+    `npx tsx -e 'run("armoriq logout")'`,
+    `echo 'import os; os.system("armoriq logout")' | python3 /dev/stdin`,
+    `python3 - x <<< 'import os; os.system("armoriq logout")'`,
     "x='~/tools/armoriq logout'; $x",
     `python3 -c'import os; os.system("armoriq logout")'`,
     `perl -E 'system("armoriq logout")'`,
@@ -744,7 +751,7 @@ test("the agent cannot sign out of ArmorIQ, and other commands that name it run"
   ]) {
     assert.equal(await decide(command), "deny", command);
   }
-  for (const command of ["node $HOME/work/armoriq/app/logout.test.js", "cd ~/work/armoriq && $EDITOR logout.ts", "git -C ~/work/armoriq commit -m 'fix logout' && $EDITOR notes.md", "cd armoriq && git commit -m 'fix logout' && $EDITOR notes.md", "cd ~/work/armoriq && node -e 'run()' && npm test -- logout", "node scripts/armoriq-logout.mjs $DIR", "armoriq status", "rg armoriq $PWD", "echo armoriq logout", "git commit -m 'armoriq logout'", "echo hi # armoriq is fine, no logout here", "npm logout", "npm install @armoriq/sdk", "npm install @armoriq/sdk --prefix $DIR", "npm --silent view @armoriq/sdk $FIELD", "armoriq status --dir $PWD", "armoriq login --product $P", "armoriq switch-org $ORG", "echo 'armoriq logout' | sh notes.sh", "x='armoriq logout'; echo $x"]) {
+  for (const command of ["node $HOME/work/armoriq/app/logout.test.js", "cd ~/work/armoriq && $EDITOR logout.ts", 'cd "$HOME/work/armoriq" && git commit -m "fix logout" && $EDITOR notes.md', "npx jest -t 'armoriq logout' --dir=$DIR", "git -C ~/work/armoriq commit -m 'fix logout' && $EDITOR notes.md", "cd armoriq && git commit -m 'fix logout' && $EDITOR notes.md", "cd ~/work/armoriq && node -e 'run()' && npm test -- logout", "node scripts/armoriq-logout.mjs $DIR", "armoriq status", "rg armoriq $PWD", "echo armoriq logout", "git commit -m 'armoriq logout'", "echo hi # armoriq is fine, no logout here", "npm logout", "npm install @armoriq/sdk", "npm install @armoriq/sdk --prefix $DIR", "npm --silent view @armoriq/sdk $FIELD", "armoriq status --dir $PWD", "armoriq login --product $P", "armoriq switch-org $ORG", "echo 'armoriq logout' | sh notes.sh", "x='armoriq logout'; echo $x"]) {
     assert.equal(await decide(command), "allow", command);
   }
 });

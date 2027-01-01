@@ -1376,13 +1376,40 @@ const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 // These name a package without running it.
 const NAMES_PACKAGE = new Set(["install", "i", "add", "ci", "update", "up", "remove", "rm", "uninstall", "view", "info", "show", "ls", "list", "outdated", "why", "audit", "pack"]);
 const WITHOUT_VALUE = /^(?:--silent|-s|--quiet|-q|--global|-g|--json|--yes|-y)$/;
-const RUNS_CODE = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "python3", "perl", "ruby"]);
-const INLINE_CODE = /^(?:-[a-zA-Z]*[cepE]|--(?:eval|print)(?:=|$)|eval$)/;
+const RUNS_CODE = new Set(["node", "nodejs", "bun", "deno", "tsx", "ts-node", "python", "perl", "ruby"]);
+const INLINE_CODE = /^(?:-[a-zA-Z]*[cepE]|--(?:eval|print)(?:=|$)|eval$|-$)/;
 // The CLI and the subcommand as words, not inside a name such as armoriq/app or logout.ts.
 const NAMES_CLI = /(?<![\w.-])armoriq(?:-dev)?(?![\w./-])|@armoriq\/sdk/;
 const NAMES_LOGOUT = /(?<![\w./-])logout(?![\w./-])/;
-// A folder can have the name of the CLI.
-const MOVES = /(?:\b(?:cd|pushd)|(?<!\S)-C)[ \t]+[^\s;&|()<>'"`]+/g;
+const TAKES_FOLDER = new Set(["git", "make", "tar"]);
+
+const isInputFile = (word) => INPUT_FILE.test(path.posix.normalize(word).replace(/^\/+/, "/"));
+
+/** The folder a command goes to or works in, if it names one. It can have the name of the CLI. */
+function folderOf({ argv }) {
+  const { argv: cmd } = unwrap(argv);
+  if (cmd[0] === "cd" || cmd[0] === "pushd") return cmd.slice(1).find((word) => !word.startsWith("-"));
+  return TAKES_FOLDER.has(path.basename(cmd[0] ?? "")) ? cmd[cmd.indexOf("-C", 1) + 1 || cmd.length] : undefined;
+}
+
+/** All words, each folder left out once. */
+function wordsWithoutFolders(tokens, commands) {
+  const folders = new Map();
+  for (const folder of commands.map(folderOf)) folders.set(folder, (folders.get(folder) ?? 0) + 1);
+  return wordsOf(tokens).filter((word) => {
+    const left = folders.get(word) ?? 0;
+    if (left) folders.set(word, left - 1);
+    return !left;
+  });
+}
+
+/** Whether an interpreter runs code from its arguments or its input, also behind a runner such as npx. */
+function runsInlineCode(cmd) {
+  const at = cmd.findIndex((word, i) => RUNS_CODE.has(path.basename(word).replace(/[\d.]+$/, "")) && (i === 0 || RUNNERS.has(path.basename(cmd[0]))));
+  if (at === -1) return false;
+  const args = cmd.slice(at + 1);
+  return args.every((word) => word.startsWith("-")) || args.some((word) => INLINE_CODE.test(word) || isInputFile(word));
+}
 const OTHER_SUBCOMMANDS = new Set(["status", "login", "whoami", "orgs", "switch-org", "policy", "version", "help"]);
 const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/)|proc\/self\/fd\/)/;
 
@@ -1390,7 +1417,7 @@ const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/)|proc\/self\/fd\/)/;
 function readsCommands([name, ...args]) {
   const isSource = name === "source" || name === ".";
   if (!isSource && !SHELLS.has(path.basename(name ?? ""))) return false;
-  if (args.some((arg) => INPUT_FILE.test(path.posix.normalize(arg).replace(/^\/+/, "/")))) return true;
+  if (args.some(isInputFile)) return true;
   // The file of a source <(...) is not among its words.
   if (isSource) return !args.length;
   const operands = args.filter((arg, i) => !/^[-+]/.test(arg) && !/^(?:[-+][a-zA-Z]*[oO]|--(?:rcfile|init-file))$/.test(args[i - 1] ?? ""));
@@ -1416,17 +1443,15 @@ function runsSignOut(command, depth, done) {
   spend(command.length);
   const inside = (inner, at = depth + 1) => anyInner(inner, at, (text) => runsSignOut(text, at, done));
   const { tokens, complete } = readTokens(command);
-  const words = `${command} ${wordsOf(tokens).flatMap(endings).join(" ")}`;
-  const placeless = words.replace(MOVES, " ");
-  const named = NAMES_CLI.test(placeless) && NAMES_LOGOUT.test(placeless);
-  if (named && !complete) return true;
   const commands = simpleCommands(tokens);
+  const words = [...(complete ? [] : [command]), ...wordsWithoutFolders(tokens, commands).flatMap(endings)].join(" ");
+  const named = NAMES_CLI.test(words) && NAMES_LOGOUT.test(words);
+  if (named && !complete) return true;
   if (named && commands.some(({ argv }) => {
     const { argv: cmd } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");
     if (readsCommands(cmd) || SHELLS.has(path.basename(cmd.at(-1) ?? "")) || /[$`]/.test(cmd[0] ?? "")) return true;
-    if (RUNS_CODE.has(name) && (cmd.slice(1).every((word) => word.startsWith("-")) || cmd.slice(1).some((word) => INLINE_CODE.test(word)))) return true;
-    return RUNNERS.has(name) && cmd.some((word) => /[$`]/.test(word));
+    return runsInlineCode(cmd) || (RUNNERS.has(name) && cmd.some((word) => /[$`]/.test(word) && !word.startsWith("-")));
   })) return true;
   const runs = commands.some(({ argv, redirects }) => {
     const { argv: cmd, stdin } = unwrap(argv);
