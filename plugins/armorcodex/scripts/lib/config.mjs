@@ -102,7 +102,7 @@ function loginDamaged(backend) {
   try {
     const doc = JSON.parse(readFileSync(credentialsFile(), "utf8"));
     if (doc?.version !== 2) return typeof doc?.apiKey !== "string";
-    return typeof doc.profiles !== "object" || Boolean(doc.profiles?.[`${PRODUCT}@${new URL(backend).host}`]);
+    return !doc.profiles || typeof doc.profiles !== "object" || Boolean(doc.profiles?.[`${PRODUCT}@${new URL(backend).host}`]);
   } catch (error) {
     return error?.code !== "ENOENT";
   }

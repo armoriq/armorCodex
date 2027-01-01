@@ -1372,8 +1372,28 @@ function writesOneOf(command, folders, check, depth) {
 
 const ARMORIQ_CLI = /(^|\/)armoriq(-dev)?(@[^/]*)?$|@armoriq\/sdk/;
 const RUNNERS = new Set([...INTERPRETERS, "bunx", "npm", "pnpm", "yarn"]);
+const PACKAGE_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+// These name a package without running it.
+const NAMES_PACKAGE = new Set(["install", "i", "add", "ci", "update", "up", "remove", "rm", "uninstall", "view", "info", "show", "ls", "list", "outdated", "why", "audit", "pack"]);
+const RUNS_PACKAGE = new Set(["exec", "x", "dlx", "run"]);
+const OTHER_SUBCOMMANDS = new Set(["status", "login", "whoami", "orgs", "switch-org", "policy", "version", "help"]);
+const INPUT_FILE = /^\/(?:dev\/(?:stdin|fd\/)|proc\/self\/fd\/)/;
 
-/** `armoriq logout`, through npx, node, a wrapper or a nested shell. An argument the shell fills in counts. */
+/** A shell that reads its commands from a pipe or a here-string: it has -s, or no script and no -c. */
+function readsCommands([name, ...args]) {
+  if (args.some((arg) => INPUT_FILE.test(arg)) && (SHELLS.has(path.basename(name)) || name === "source" || name === ".")) return true;
+  if (!SHELLS.has(path.basename(name ?? ""))) return false;
+  const operands = args.filter((arg, i) => !/^[-+]/.test(arg) && !/^(?:[-+][a-zA-Z]*[oO]|--(?:rcfile|init-file))$/.test(args[i - 1] ?? ""));
+  return args.some((arg) => /^-[a-zA-Z]*s[a-zA-Z]*$/.test(arg)) || (!operands.length && !args.some((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg)));
+}
+
+/** Whether the shell fills in a word of these where the subcommand can be, so before one that is no sign-out. */
+function fillsSubcommand(args) {
+  const other = args.findIndex((word, i) => OTHER_SUBCOMMANDS.has(word) && !/^-/.test(args[i - 1] ?? ""));
+  return args.slice(0, other === -1 ? args.length : other).some((word) => /[$`]/.test(word));
+}
+
+/** `armoriq logout`, through npx, node, a wrapper or a nested shell. A subcommand the shell fills in counts. */
 export function signsOut(command) {
   charsRead = 0;
   const done = new Set();
@@ -1390,16 +1410,22 @@ function runsSignOut(command, depth, done) {
   const named = /armoriq/.test(words) && /logout/.test(words);
   if (named && !complete) return true;
   const commands = simpleCommands(tokens);
-  // A shell with no script argument reads its commands from a pipe or a here-string.
-  if (named && commands.some(({ argv }) => SHELLS.has(path.basename(unwrap(argv).argv.at(-1) ?? "")))) return true;
+  if (named && commands.some(({ argv }) => {
+    const { argv: cmd } = unwrap(argv);
+    if (readsCommands(cmd) || SHELLS.has(path.basename(cmd.at(-1) ?? "")) || /^[$`]/.test(cmd[0] ?? "")) return true;
+    return (cmd[0] === "eval" && cmd.some((word) => /[$`]/.test(word))) || (RUNNERS.has(path.basename(cmd[0] ?? "")) && cmd.some((word) => /^[$`]/.test(word)));
+  })) return true;
   const runs = commands.some(({ argv, redirects }) => {
     const { argv: cmd, stdin } = unwrap(argv);
     if (named && hidesCommand(argv, cmd)) return true;
     const cli = cmd.findIndex((word) => ARMORIQ_CLI.test(word));
-    if (cli === 0 || (cli > 0 && RUNNERS.has(path.basename(cmd[0])))) {
-      if (stdin || cmd.slice(cli + 1).some((word) => word === "logout" || /[$`]/.test(word))) return true;
+    const runner = path.basename(cmd[0] ?? "");
+    const before = cmd.slice(1, Math.max(cli, 1));
+    const onlyNamed = PACKAGE_MANAGERS.has(runner) && before.some((word) => NAMES_PACKAGE.has(word)) && !before.some((word) => RUNS_PACKAGE.has(word));
+    if (cli === 0 || (cli > 0 && RUNNERS.has(runner))) {
+      const args = cmd.slice(cli + 1);
+      if (stdin || args.includes("logout") || (!onlyNamed && fillsSubcommand(args))) return true;
     }
-    if (/^[$`]/.test(cmd[0] ?? "") && cmd.includes("logout") && words.includes("armoriq")) return true;
     return inside(innerCommands(cmd, redirects));
   });
   if (runs) return true;
