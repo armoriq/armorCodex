@@ -201,7 +201,7 @@ function findProtectedWrite(norm, toolInput, cwd, config) {
     if (signsOut(command)) {
       return "ArmorCodex: signing out of ArmorIQ is human-only. Run `armoriq logout` in your own terminal.";
     }
-    if (writesProtectedPath(command, cwd, protectedPaths, 0, exactPaths)) {
+    if (writesProtectedPath(command, cwd, protectedPaths, exactPaths)) {
       return "ArmorCodex: shell commands that write, move or delete ArmorCodex policy, state or credential files, or Codex's hook settings, are blocked. Use policy_update, which stages a change for the user to confirm.";
     }
   }

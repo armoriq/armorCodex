@@ -9,7 +9,7 @@ const SEPARATOR = /^(&&|\|\||[;|&\n(){}])$/;
 const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", "!"]);
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const SUBSTITUTION = /\$\(([^()]*)\)|`([^`]*)`/g;
-const MAX_DEPTH = 4;
+const MAX_DEPTH = 8;
 const TARGETED = new Set([...WRITE_COMMANDS, "cd", "pushd"].filter((name) => name !== "sed" && name !== "dd"));
 const READ_ONLY = new Set([
   "cat",
@@ -142,6 +142,8 @@ const PIECE_PLAIN = piecePattern();
 const HEREDOC = /<<(-?)[ \t]*((?:\$'(?:\\.|[^'\\\n])*'|'[^'\n]*'|"[^"\n]*"|\\.|[^\s;&|()<>`'"\\])+)/y;
 const ANSI = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
 
+const untilNul = (text) => (text.includes("\0") ? text.slice(0, text.indexOf("\0") + 1) : text);
+
 /** The text of $'...', which reads escapes, in plain single quotes. */
 function plainQuotes(body) {
   const text = body.replace(
@@ -154,7 +156,7 @@ function plainQuotes(body) {
     }
   );
   // The text ends at a NUL, which stays as a mark for `endings`.
-  return `'${text.replace(/\0[^]*/, "\0").replace(/'/g, "'\\''")}'`;
+  return `'${untilNul(text).replace(/'/g, "'\\''")}'`;
 }
 
 /** After a NUL, bash goes on behind the closing quote and zsh drops the rest of the word. */
@@ -207,7 +209,7 @@ function heredocEnds(command) {
  * With `scripts`, that text is read as a script of its own, and only a quote that never closes is blanked.
  * Below zero, << opens nothing, as in arithmetic.
  */
-function withComments(command, scripts = 0, inside = false) {
+function withComments(command, scripts, dropsComments = false, inside = false) {
   let text = "";
   let wordStart = true;
   let heredocs = [];
@@ -215,7 +217,9 @@ function withComments(command, scripts = 0, inside = false) {
   let endOf;
   const lastBrace = command.lastIndexOf("}");
   let end = 0;
+  spend(command.length);
   for (let at = 0; at < command.length; at = end) {
+    spend(PIECE_COST);
     const pattern = at < lastBrace ? PIECE_BRACES : PIECE_PLAIN;
     pattern.lastIndex = at;
     let [piece] = pattern.exec(command);
@@ -223,7 +227,7 @@ function withComments(command, scripts = 0, inside = false) {
     if (piece === "#" && wordStart) {
       const next = command.indexOf("\n", at);
       end = next === -1 ? command.length : next;
-      piece = blankQuotes(command.slice(at, end)).replace(/`|\$(?=[({])/g, " ");
+      piece = dropsComments ? "" : blankQuotes(command.slice(at, end)).replace(/`|\$(?=[({])/g, " ");
     } else if (piece === "\n") {
       wordStart = true;
       for (const heredoc of heredocs) {
@@ -231,7 +235,7 @@ function withComments(command, scripts = 0, inside = false) {
         const last = endOf(heredoc, end);
         if (last === undefined) continue;
         const body = command.slice(end, last);
-        piece += scripts ? withComments(body, scripts - 1, true) : blankQuotes(dropLineEnds(body));
+        piece += scripts ? withComments(body, scripts - 1, dropsComments, true) : blankQuotes(dropLineEnds(body));
         end = last;
       }
       heredocs = [];
@@ -254,15 +258,88 @@ function withComments(command, scripts = 0, inside = false) {
   return text;
 }
 
-// Whether a # opens a comment, or a shell reads a here-document, is not always clear from here. Every reading counts.
+const CLOSERS = { "$(": ")", "${": "}", "`": "`", "(": ")", '"': '"' };
+const OPENERS = {
+  undefined: /^(?:"|\$\(|`)$/,
+  '"': /^(?:\$[({]|`)$/,
+  "${": /^(?:"|\$[({]|`)$/,
+  "`": /^(?:"|\$[({])$/,
+  "$(": /^(?:"|\$[({]|`|\()$/,
+  "(": /^(?:"|\$[({]|`|\()$/
+};
+const NESTED = /\\[^]|\$'(?:\\[^]|[^'\\])*'|\$[({]|[`"'()}]|[^\\$`"'()}]+|[^]/y;
+
+/**
+ * Reads quotes and expansions as levels, as a shell does. Gives the text of each outermost
+ * substitution, the rest after one that may go on, and the command with the quotes of an expansion inside double quotes blanked, so
+ * that the double quotes end where the shell ends them.
+ */
+function readNesting(command) {
+  const inner = [];
+  const open = [];
+  let text = "";
+  let start = -1;
+  let rest = null;
+  let openSubstitutions = 0;
+  const isSubstitution = (level) => level === "$(" || level === "`";
+  let at = 0;
+  spend(command.length);
+  while (at < command.length) {
+    spend(PIECE_COST);
+    NESTED.lastIndex = at;
+    let [piece] = NESTED.exec(command);
+    const from = at;
+    at = NESTED.lastIndex;
+    const depth = open.length;
+    const level = open.at(-1);
+    const isPlain = level === '"' || level === "${";
+    if (isPlain && piece.startsWith("$'")) {
+      piece = "$";
+      at = from + 1;
+    } else if (piece === "'" && !isPlain) {
+      const close = command.indexOf("'", at);
+      if (close === -1) break;
+      at = close + 1;
+      piece = command.slice(from, at);
+    } else if (piece === CLOSERS[level]) {
+      open.pop();
+      if (isSubstitution(level) && --openSubstitutions === 0) {
+        inner.push(command.slice(start, from));
+        // A ) in a `case` ends a pattern, not the substitution. Any later rest is inside the first one.
+        if (rest === null && /\bcase\b/.test(inner.at(-1))) rest = command.slice(start);
+        start = -1;
+      }
+    } else if (OPENERS[level].test(piece)) {
+      if (isSubstitution(piece) && openSubstitutions++ === 0) start = at;
+      open.push(piece);
+    }
+    text += open[0] === '"' && depth > 1 && open.length > 1 ? blankQuotes(piece) : piece;
+  }
+  if (start !== -1) inner.push(command.slice(start));
+  return { text: text + command.slice(text.length), inner, rest };
+}
+
+/** A substitution as it is written, and with the escapes that backticks and quotes take off. */
+const unescaped = (body) => (body.includes("\\") ? [body, body.replace(/\\([$`"\\])/g, "$1")] : [body]);
+
+function quoteReadings(text) {
+  const levels = [...(text.includes("#") ? [-1] : []), ...(text.includes("<<") ? [0, MAX_DEPTH] : [])];
+  // Both with and without the words of a comment: they can hide the destination before them.
+  return [
+    joined(text),
+    ...levels.flatMap((scripts) => [withComments(text, scripts), ...(text.includes("#") ? [withComments(text, scripts, true)] : [])])
+  ];
+}
+
+// Where a # opens a comment depends on the shell. Checking one reading only fails open: a # wrongly
+// taken for a comment hides the rest of its line.
 function readingsOf(command) {
   // bash reads $$ and then a plain quote, zsh reads $ and then a $'...' quote.
   const texts = command.includes("$$'") ? [command, command.replaceAll("$$'", () => "\\$$'")] : [command];
-  const readings = texts.flatMap((text) => [
-    joined(text),
-    ...(text.includes("#") ? [withComments(text, -1)] : []),
-    ...(text.includes("<<") ? [withComments(text), withComments(text, MAX_DEPTH)] : [])
-  ]);
+  const readings = texts.flatMap(quoteReadings);
+  const known = new Set([...texts, ...readings]);
+  const nested = [...known].map((text) => readNesting(text).text).filter((text) => !known.has(text));
+  readings.push(...nested.flatMap(quoteReadings));
   return [...new Set([...readings, ...readings.map(withLists)])];
 }
 
@@ -272,16 +349,18 @@ export class TooComplexError extends Error {}
 // Characters read for one check. An ordinary command stays far below the limit.
 let charsRead = 0;
 const MAX_CHARS_READ = 100_000_000;
-// Splitting text into words costs more than resolving a path.
-const SPLIT_COST = 10;
+// What a piece of text, a pattern and a path cost to read, in characters.
+const PIECE_COST = 10;
+const PATTERN_COST = 500;
+const PATH_COST = 60;
 
 function spend(chars) {
   charsRead += chars;
   if (charsRead > MAX_CHARS_READ) throw new TooComplexError("too much to read");
 }
 
-// Stands for any text in a pattern: a group, or a list too long to write out.
-const ANY = "\x01";
+// A private-use character that stands for any text: a zsh group, or a list too long to write out.
+const ANY = "\uE000";
 const MAX_LIST_WORDS = 1000;
 const MAX_LISTS = 50;
 const itemPattern = (...expansions) =>
@@ -300,6 +379,7 @@ function wordItems(command) {
     const withParens = at < lastParen;
     const pattern = at < lastBrace ? (withParens ? ITEM : ITEM_BRACES) : withParens ? ITEM_PARENS : ITEM_PLAIN;
     pattern.lastIndex = at;
+    spend(PIECE_COST);
     items.push(pattern.exec(command)[0]);
     at = pattern.lastIndex;
   }
@@ -313,10 +393,12 @@ function sequence(text, isWholeWord) {
   const numeric = /\d/.test(from);
   const [first, last] = numeric ? [Number(from), Number(to)] : [from.charCodeAt(0), to.charCodeAt(0)];
   const by = Math.max(1, Math.abs(Number(step ?? 1)));
-  if (Math.abs(last - first) / by > 64) return isWholeWord ? [from, to] : [ANY];
-  const all = [];
-  for (let n = first; first <= last ? n <= last : n >= last; n += first <= last ? by : -by) all.push(numeric ? `${n}` : String.fromCharCode(n));
-  return all;
+  const steps = Math.floor(Math.abs(last - first) / by);
+  if (steps > 64) return isWholeWord ? [from, to] : [ANY];
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const n = first <= last ? first + i * by : first - i * by;
+    return numeric ? `${n}` : String.fromCharCode(n);
+  });
 }
 
 /** The first brace list in a word: where it opens and closes, and its parts, or null. */
@@ -348,9 +430,12 @@ function expandLists(items, lists = 0) {
   const parts = range ?? cuts.flatMap((cut, i) => expandLists(items.slice(cut + 1, cuts[i + 1] ?? close), lists + 1));
   const before = items.slice(0, open).map(escapeBrace).join("");
   const after = expandLists(items.slice(close + 1), lists + 1);
-  if (parts.length * after.length > MAX_LIST_WORDS) {
+  const words = parts.length * after.length;
+  if (words > MAX_LIST_WORDS) {
     throw new TooComplexError("too many brace lists");
   }
+  const length = (list) => list.reduce((sum, text) => sum + text.length, 0);
+  spend(words * (before.length + PIECE_COST) + after.length * length(parts) + parts.length * length(after));
   return parts.flatMap((part) => after.map((rest) => before + part + rest));
 }
 
@@ -380,7 +465,6 @@ function withLists(command) {
     if (word.length) {
       text += expandLists(word).join(" ");
       inArguments = true;
-      if (text.length > MAX_CHARS_READ) throw new TooComplexError("too many brace lists");
     }
     word = [];
   };
@@ -420,6 +504,7 @@ function readTokens(command) {
     const m = pattern.exec(text);
     if (!m) {
       complete = false;
+      while (text[at] === " " || text[at] === "\t") at++;
       at++;
       continue;
     }
@@ -453,14 +538,16 @@ function simpleCommands(tokens, { includeInputRedirects = false } = {}) {
 
 export function shellPathOperands(command) {
   if (typeof command !== "string") return [];
-  const commands = readingsOf(command).flatMap((text) =>
-    simpleCommands(readTokens(text).tokens, { includeInputRedirects: true })
-  );
-  const found = commands.flatMap(({ argv, redirects }) => {
-    const commandArgs = unwrap(argv).argv.slice(1).filter((word) => !word.startsWith("-"));
-    return [...commandArgs, ...redirects].filter(Boolean);
-  });
-  return [...new Set(found.flatMap(endings))].filter((word) => word && !word.includes(ANY));
+  charsRead = 0;
+  const found = new Set();
+  for (const text of readingsOf(command)) {
+    const { tokens } = readTokens(text);
+    for (const { argv, redirects } of simpleCommands(tokens, { includeInputRedirects: true })) {
+      const args = unwrap(argv).argv.slice(1).filter((word) => !word.startsWith("-"));
+      for (const word of [...args, ...redirects].flatMap(endings)) found.add(word);
+    }
+  }
+  return [...found].filter((word) => word && !word.includes(ANY));
 }
 
 function unwrap(argv) {
@@ -502,6 +589,7 @@ function destinations(args) {
   if (dest.includes("\0")) return [null];
   if (dest.length > PATH_MAX) return [SPECIAL.test(dest) ? null : dest];
   const sources = targetDir ? files : files.slice(0, -1);
+  spend(sources.length * dest.length);
   return [dest, ...sources.flatMap((s) => [path.join(dest, path.basename(s)), ...looseNames(dest, s)])];
 }
 
@@ -579,7 +667,7 @@ function containsPath(text, target) {
   return false;
 }
 
-const SPECIAL = /[$`*?[\x01]/;
+const SPECIAL = /[$`*?[\uE000]/;
 
 // Kept for one check only, so a link that changes later is read again.
 let realPaths = new Map();
@@ -619,7 +707,7 @@ function realPath(target) {
 
 function absoluteOf(word, base) {
   if (!base && !path.isAbsolute(word)) return null;
-  spend(word.length + (base?.length ?? 0));
+  spend(word.length + (base?.length ?? 0) + PATH_COST);
   return realPath(path.resolve(base ?? "/", word));
 }
 
@@ -638,9 +726,11 @@ function charClass(body) {
 
 function globParts(segment) {
   const parts = [];
+  const lastClose = segment.lastIndexOf("]");
   for (let i = 0; i < segment.length; i++) {
+    spend(PIECE_COST);
     const c = segment[i];
-    const close = c === "[" ? segment.indexOf("]", i + 2) : -1;
+    const close = c === "[" && i + 2 <= lastClose ? segment.indexOf("]", i + 2) : -1;
     if (c === "*" || c === ANY) {
       if (parts.at(-1) !== "*") parts.push("*");
     } else if (c === "?") parts.push(/^/);
@@ -733,7 +823,7 @@ function reachesInside(parts, folder, first) {
 function withParents(word) {
   const segments = word?.split("/") ?? [];
   const parents = segments.map((segment, i) =>
-    i < segments.length - 1 && /^\.[*?[\x01]/.test(segment) && segmentMatches(globParts(segment), "..") ? ".." : segment
+    i < segments.length - 1 && /^\.[*?[\uE000]/.test(segment) && segmentMatches(globParts(segment), "..") ? ".." : segment
   );
   const other = parents.join("/");
   return word === null || other === word ? [word] : [word, other];
@@ -757,6 +847,7 @@ function lineage(target) {
 }
 
 function patternHits(expanded, base, resolvedProtected, wholeTree) {
+  spend(PATTERN_COST);
   const special = expanded.search(SPECIAL);
   const slash = expanded.lastIndexOf("/", special);
   const dir = absoluteOf(slash === -1 ? "." : expanded.slice(0, slash + 1) || "/", base);
@@ -782,8 +873,13 @@ function patternHits(expanded, base, resolvedProtected, wholeTree) {
 
 /** Every folder the shell can be in after this cd, if it works. */
 function changeDir([name, ...args], { bases, seen, foldersLike }) {
-  const [dir, swap] = args.filter((arg, i) => arg !== "--" && !(/^-[LPe@]+$/.test(arg) && !args.slice(0, i).includes("--")));
-  if (dir === undefined) return name === "cd" ? [homedir()] : [...seen, null];
+  const over = args.indexOf("--");
+  const [dir, swap] = args.filter((arg, i) => arg !== "--" && !(/^-[LPe@]+$/.test(arg) && (over === -1 || i < over)));
+  if (dir === undefined) {
+    if (name === "cd") return [homedir()];
+    // In zsh the first pushd without a folder goes home.
+    return name === "pushd" ? [homedir(), ...seen, null] : [...seen, null];
+  }
   // The folder before this one can come from outside the command.
   if (/^[-+]/.test(dir)) return [...seen, null];
   const all = bases.flatMap((base) => [resolveWord(dir, base), ...foldersLike(dir, base)]);
@@ -797,7 +893,6 @@ function changeDir([name, ...args], { bases, seen, foldersLike }) {
 // A cd behind one of these runs in another process. In zsh that is true for `command` too.
 const STAYS = new Set(Object.keys(WRAPPERS).filter((name) => name !== "builtin" && name !== "time"));
 const MANY_BASES = 64;
-const MAX_BASES = 300;
 const MOVE_COST = 200;
 const union = (...lists) => [...new Set(lists.flat())];
 
@@ -830,7 +925,7 @@ function readOptions(args, valued) {
     mayBeValue = false;
     // After -- there are no options, unless it is a value itself.
     if (word === "--") {
-      if (!mayBeOver) operands.push(...args.slice(i + 1));
+      if (!mayBeOver) for (const operand of args.slice(i + 1)) operands.push(operand);
       if (!maybe) break;
       mayBeOver = true;
       continue;
@@ -878,15 +973,22 @@ function filesIn(folders, files) {
   return places.flatMap((folder) => names.map((file) => `${folder}/${file}`));
 }
 
+/** The text after the last closer is left out: each opener in it would scan to the end. */
+const outputsInFormat = (format) =>
+  [...format.slice(0, format.lastIndexOf("}") + 1).matchAll(/%output\{(?:>>)?([^}]*)\}/g)].map(([, file]) => file);
+
 /** What curl can write: named files, files named after the address, and any file here when a list or the server decides. */
 function curlTargets(args) {
   const { options, operands } = readOptions(args, CURL);
   const values = (pattern) => options.filter(({ name }) => pattern.test(name)).map(({ value }) => value);
-  const files = values(/^(?:-o|--out(?:p|pu|put)?)$/).map((file) => file.replace(/#\d/g, "*"));
-  if (values(/^(?:-O|--remote-n.*)$/).length) files.push(...operands.map(addressName), ...values(/^--url$/).map(addressName));
-  if (values(/^(?:-J|--remote-h.*)$/).length) files.push("*");
+  const isNamedByAddress = values(/^(?:-O|--remote-n.*)$/).length > 0;
+  const files = [
+    ...values(/^(?:-o|--out(?:p|pu|put)?)$/).map((file) => file.replace(/#\d/g, "*")),
+    ...(isNamedByAddress ? [...operands, ...values(/^--url$/)].map(addressName) : []),
+    ...(values(/^(?:-J|--remote-h.*)$/).length ? ["*"] : [])
+  ];
   const formats = values(/^(?:-w|--wri.*)$/);
-  const others = [...values(/^-[cD]$/), ...formats.flatMap((format) => [...format.matchAll(/%output\{(?:>>)?([^}]*)\}/g)].map(([, file]) => file))];
+  const others = [...values(/^-[cD]$/), ...formats.flatMap(outputsInFormat)];
   // A config or format file can name any file. Like a script it is only refused where that is plainly one of ours.
   if (values(/^(?:-K|--conf.*)$/).length || formats.some((format) => format.startsWith("@"))) others.push("./*");
   const folders = [".", ...values(/^--output-d/)];
@@ -915,7 +1017,105 @@ const DOWNLOADS = { curl: curlTargets, wget: wgetTargets };
 
 const wordsOf = (tokens) => tokens.flatMap((t) => (t.word === undefined ? [] : [t.word]));
 
+// A word whose first unknown part starts a path segment: the text before, a name, what else is in it, the text after.
+const FILLED_IN = /^((?:[^$`]*\/)?)(?:\$(\w+|[@*])|\$\{(\w+|[@*])([^}]*)\}|\$\(([^)]*)\)|`([^`]*)`)(.*)$/s;
+const NOT_IN_PATH = /:[-=+?]|[\s"'`=;&|<>(){},$]+/;
+const ASSIGNED = /(?:^|[\s;&|(){}'"`])(\w+)(?:\[[^[\]\s]*\])?\+?=((?:"[^"]*"|'[^']*'|\$?\([^)]*\)|`[^`]*`|\\[^]|[^\s;&|()<>'"`\\])*)/g;
+const LOOPED = /\bfor\s+(\w+)\s+in\s([^;\n]*)/g;
+const DEFAULTED = /\$\{(\w+):?=([^}]*)\}/g;
+const REFERENCE = /\$\{?(\w+|[@*])/g;
+// These fill a variable from input, so any word of the command can end up in it.
+const READS_INPUT = /\b(?:read|mapfile|readarray|getopts|select|printf\s+-v)\b/;
+const IS_ARGUMENT = /^(?:\d+|[@*])$/;
+// No option or value is named `set`, so the options end there and a long run of them is read once.
+const SETS_ARGUMENTS = /\bset[ \t]+(?:[-+](?!set\b)\w*o[ \t]+(?!set\b)\w+[ \t]+|[-+](?!set\b)\w*[^\Wo][ \t]+)*(?:--[ \t]|[^-+\s;&|])/;
+const DEFINED = /(?<![^\s;&|(){}])(?:function\s+([^\s;&|(){}<>'"`$]+)(?:\s*\(\s*\))?|([^\s;&|(){}<>'"`$]+)\s*\(\s*\))/g;
+const HAS_GLOB = /[*?[]/;
+const OPENS_COMMENT = /^\/\*+$/;
+
+/** After the last closer an opener is left out, since each one would scan to the end. */
+function assignments(text) {
+  spend(text.length * 2);
+  const end = text.lastIndexOf(")") + 1;
+  return [
+    ...(text.slice(0, end) + text.slice(end).replaceAll("(", " ")).matchAll(ASSIGNED),
+    ...text.slice(0, text.lastIndexOf("}") + 1).matchAll(DEFAULTED)
+  ];
+}
+
+/** The arguments in each call of a function that the command defines, or null when it defines one and no call is found. */
+function callArguments(text) {
+  const names = new Set([...text.matchAll(DEFINED)].map(([, first, second]) => first ?? second));
+  if (!names.size) return [];
+  const calls = simpleCommands(readTokens(text.replace(DEFINED, " ")).tokens)
+    .map(({ argv }) => unwrap(argv).argv)
+    .filter(([name]) => names.has(name));
+  return calls.length ? calls.map((argv) => argv.slice(1).join(" ")) : null;
+}
+
+/** What a command puts in its variables. Gives the values for a name, and for the text of an expansion. */
+function givenValues(texts, namesPart) {
+  const values = new Map();
+  const sources = new Map();
+  const put = (map, name, item) => map.set(name, (map.get(name) ?? new Set()).add(item));
+  const wordsIn = (text) =>
+    expandHomeAll(text)
+      .replace(/["'\\]/g, "")
+      .replace(REFERENCE, " ")
+      .split(NOT_IN_PATH)
+      .map(expandHome)
+      .filter((word) => namesPart(word) || (HAS_GLOB.test(word) && !OPENS_COMMENT.test(word)));
+  const addWords = (name, raw) => {
+    for (const word of wordsIn(raw)) put(values, name, word);
+    for (const [, other] of raw.matchAll(REFERENCE)) put(sources, name, other);
+  };
+  const add = (name, raw) => {
+    const value = expandHome(raw.replace(/["'\\]/g, ""));
+    if (/[$`(]/.test(value)) addWords(name, raw);
+    else if (HAS_GLOB.test(value) || namesPart(value)) put(values, name, value);
+  };
+  for (const text of texts) {
+    for (const [, name, value] of assignments(text)) add(name, value);
+    for (const [, name, list] of text.matchAll(LOOPED)) for (const value of list.split(/\s+/)) add(name, value);
+    for (const list of callArguments(text) ?? []) addWords("@", list);
+  }
+  const readsInput = texts.some((text) => READS_INPUT.test(text));
+  // A shell with -c takes arguments too. A call that is not found can pass any word.
+  const setsArguments = texts.some((text) => callArguments(text) === null || SETS_ARGUMENTS.test(text) || (/\b(?:ba|z|da|k)?sh\b/.test(text) && /\s-\w*c\b/.test(text)));
+  let anyWord;
+  const known = new Map();
+  const ofName = (name) => {
+    if (known.has(name)) return known.get(name);
+    const names = new Set([name]);
+    for (const next of names) {
+      if (IS_ARGUMENT.test(next)) names.add("@");
+      for (const other of sources.get(next) ?? []) names.add(other);
+    }
+    const isOpen = readsInput || (setsArguments && names.has("@"));
+    if (isOpen) anyWord ??= [...new Set(texts.flatMap(wordsIn))].filter(namesPart);
+    const lists = [...(isOpen ? [new Set(anyWord)] : []), ...[...names].flatMap((next) => values.get(next) ?? [])];
+    // Counted before the lists are joined: a long command can name more than fits in memory.
+    spend(names.size * PIECE_COST + lists.reduce((sum, list) => sum + list.size, 0) * PATH_COST);
+    const found = new Set(lists.flatMap((list) => [...list]));
+    known.set(name, found);
+    return found;
+  };
+  return (name, text = "") => {
+    const names = new Set([...(name ? [name] : []), ...[...text.matchAll(REFERENCE)].map(([, other]) => other)]);
+    const found = new Set(wordsIn(text));
+    for (const next of names) {
+      const list = ofName(next);
+      spend(list.size);
+      for (const value of list) found.add(value);
+    }
+    return [...found];
+  };
+}
+
 const FIND_ACTION = /^-(?:delete|(?:exec|ok)(?:dir)?)$/;
+// An expansion can come out empty. One that never closes takes the rest of the word, so that a word with
+// many of them is read once.
+const isFindAction = (word) => FIND_ACTION.test(word.replace(/\$\{[^}]*\}?|\$\([^)]*\)?|\$\w+|`[^`]*`?/g, ""));
 const FIND_WITH_VALUE =
   /^-(?:i?name|i?path|i?wholename|i?regex|regextype|x?type|(?:max|min)depth|[amc](?:time|min)|size|[ac]?newer\w*|user|group|uid|gid|perm|links|inum|samefile|i?lname|fstype|printf)$/;
 const FIND_ALONE =
@@ -930,13 +1130,18 @@ function readFind(args) {
   while (at < args.length && !/^[-(!,)]/.test(args[at])) starts.push(args[at++]);
   // Without a folder first, some versions read a word that begins with -f as a start.
   if (!starts.length && /^-f/.test(args[at] ?? "")) return null;
-  for (; !FIND_ACTION.test(args[at] ?? ""); at++) {
+  for (; !isFindAction(args[at] ?? ""); at++) {
     if (FIND_WITH_VALUE.test(args[at] ?? "")) {
       if (/^-i?name$/.test(args[at])) names.push(args[at + 1] ?? "");
       at++;
     } else if (!FIND_ALONE.test(args[at] ?? "")) return null;
   }
   return { starts: starts.length ? starts : ["."], names };
+}
+
+function isAnyName(parts, names) {
+  spend(names.length * PATH_COST);
+  return names.some((name) => segmentMatches(parts, name.toLowerCase()));
 }
 
 const isUnder = (target, protectedPath) =>
@@ -967,11 +1172,19 @@ function innerCommands(cmd, redirects) {
   return inner;
 }
 
-export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exactPaths = []) {
+/** Whether any of these commands at this depth is a hit. Too deep to follow is refused. */
+function anyInner(inner, depth, isHit) {
+  if (!inner.length) return false;
+  if (depth > MAX_DEPTH) throw new TooComplexError("nested too deep");
+  return inner.some((command) => readingsOf(command).some(isHit));
+}
+
+export function writesProtectedPath(command, cwd, protectedPaths, exactPaths = []) {
   realPaths = new Map();
   charsRead = 0;
   const everyPath = [...protectedPaths, ...exactPaths];
   const resolvedProtected = everyPath.map((p) => realPath(path.resolve(p)));
+  const readings = readingsOf(command);
   const basenames = stateNames(protectedPaths);
   // The names find can meet: each protected path, the folders above it and what is inside.
   const metNames = () => {
@@ -982,7 +1195,10 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   const mentions = (word) => basenames.has(path.basename(word));
   const home = realPath(homedir());
   const literals = [...new Set([...resolvedProtected, ...everyPath.map((p) => path.resolve(p))])];
-  const namesLiterally = (text) => literals.some((p) => containsPath(expandHomeAll(text), p));
+  const namesLiterally = (text) => {
+    const expanded = expandHomeAll(text);
+    return literals.some((p) => containsPath(expanded, p));
+  };
   const fragments = resolvedProtected.filter((p) => p !== home && isUnder(p, home)).map((p) => path.relative(home, p));
   // The folders above the protected paths, for a cd whose target is a pattern or not known.
   const above = [...new Set(resolvedProtected.flatMap((p) => lineage(path.dirname(p))))].filter(
@@ -1029,11 +1245,23 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
       );
     });
   };
+  // What the command itself puts in a variable, when that can name part of a protected path.
+  const lastNames = new Set(resolvedProtected.flatMap((p) => p.split("/").slice(-2)));
+  const namesPart = (value) => value.split("/").some((name) => lastNames.has(name));
+  let given;
+  const hitsFilledIn = (expanded, whole, base) => {
+    const [, before, plain, braced, rest, output, ticks, after] = FILLED_IN.exec(expanded) ?? [];
+    if (after === undefined) return false;
+    given ??= givenValues(readings, namesPart);
+    const values = given(plain ?? braced, rest ?? output ?? ticks);
+    return values.some((value) => hitsPlain(before + value + after, whole, base));
+  };
   const hits = ({ word: raw, whole }, bases) =>
     namedInUnknown(raw, bases) ||
     inAnyFolder(raw, bases, (word, base) => hitsOne(word, whole, base));
-  const hitsOne = (word, whole, base) => {
-    if (word === null) return true;
+  const hitsOne = (word, whole, base) =>
+    word === null || hitsPlain(word, whole, base) || hitsFilledIn(expandHome(word), whole, base);
+  const hitsPlain = (word, whole, base) => {
     const expanded = expandHome(word);
     if (SPECIAL.test(expanded))
       return patternHits(expanded, base, resolvedProtected, whole) || mentions(word);
@@ -1044,30 +1272,45 @@ export function writesProtectedPath(command, cwd, protectedPaths, depth = 0, exa
   };
   /** `find` that deletes or runs a command, from a folder that holds a protected path. */
   const findsProtected = (args, bases) => {
-    if (!args.some((arg) => FIND_ACTION.test(arg))) return false;
+    if (!args.some(isFindAction)) return false;
     const read = readFind(args);
     if (!read) return true;
     const isKnown = read.starts.some((word) => hits({ word, whole: true }, bases));
     if (!isKnown && !(bases.includes(null) && read.starts.some((word) => !path.isAbsolute(expandHome(word))))) return false;
-    // A value the shell fills in, find unescapes or a class can be any name.
-    const patterns = read.names.map((name) => globParts(/[$`\\\0[\x01]/.test(name) ? "*" : name.toLowerCase()));
-    // From a folder that is not known, only a name that a protected file has counts.
+    // A value that the shell fills in, that find unescapes, or that holds a class can be any name.
+    const patterns = read.names.map((name) => globParts(/[$`\\[\uE000]/.test(name) || name.includes("\0") ? "*" : name.toLowerCase()));
+    // From an unknown folder, only a name that a protected file has counts.
     if (!isKnown) {
       const known = [...protectedNames, ...basenames.all.filter((name) => name.includes("."))];
       if (args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
-      return patterns.length > 0 && patterns.every((parts) => known.some((name) => segmentMatches(parts, name.toLowerCase())));
+      return patterns.length > 0 && patterns.every((parts) => isAnyName(parts, known));
     }
     if (!patterns.length || args.some((arg) => /^(?:!|-not|-o|-or|,)$/.test(arg))) return true;
     const met = metNames();
-    return patterns.every((parts) => !met || met.some((name) => segmentMatches(parts, name.toLowerCase())));
+    return patterns.every((parts) => !met || isAnyName(parts, met));
   };
-  const check = { namesLiterally, fragments, mentions, names, hits, findsProtected, foldersLike };
-  return readingsOf(command).some((text) => writesOneOf(text, [cwd], check, depth));
+  const check = {
+    namesLiterally,
+    fragments,
+    mentions,
+    names,
+    hits,
+    findsProtected,
+    foldersLike,
+    // bash writes a brace list in <(...) out as one substitution per part, so each part can come last.
+    splitsLists: /[<>]\(/.test(command) && command.lastIndexOf("{") > command.search(/[<>]\(/),
+    done: new Set()
+  };
+  return readings.some((text) => writesOneOf(text, [cwd], check, 0));
 }
 
 function writesOneOf(command, folders, check, depth) {
   const { namesLiterally, fragments, mentions, names, hits, findsProtected, foldersLike } = check;
-  spend(command.length * SPLIT_COST);
+  const key = [...folders, command].join("\0");
+  if (check.done.has(key)) return false;
+  check.done.add(key);
+  spend(key.length);
+  const inside = (inner, bases, at = depth + 1) => anyInner(inner, at, (text) => writesOneOf(text, bases, check, at));
   const { tokens, complete } = readTokens(command);
   // bash runs the lines before one it cannot read, so what is readable is still checked.
   if (!complete && command.split(/[\s"'=<>]+/).some(mentions)) return true;
@@ -1083,7 +1326,7 @@ function writesOneOf(command, folders, check, depth) {
   // The folders the command can be in. The first one is where every cd so far has worked.
   let bases = folders;
   let seen = folders;
-  const movesAsUsual = !/\b(?:cd|pushd|popd)(?:\s*\(\s*\)|\x01)|\bfunction\s+(?:cd|pushd|popd)\b|\balias\b/.test(command);
+  const movesAsUsual = !/\b(?:cd|pushd|popd)(?:\s*\(\s*\)|\uE000)|\bfunction\s+(?:cd|pushd|popd)\b|\balias\b/.test(command);
   let sure = true;
   let moved = false;
   // A subshell ends where it began. In a `case` a ) can also end a pattern, so there nothing is undone.
@@ -1111,22 +1354,20 @@ function writesOneOf(command, folders, check, depth) {
       const moves = movesAsUsual && after !== "|" && argv.slice(0, argv.indexOf(cmd[0])).every((word) => word !== "!" && !STAYS.has(path.basename(word)));
       bases = sure && moves ? union(next) : union(next, bases);
       // A shell can work in a folder this deep, but its paths cannot be resolved here.
-      if (seen.length > MAX_BASES || seen.some((folder) => folder?.length > PATH_MAX)) throw new TooComplexError("too many folders");
+      if (seen.some((folder) => folder?.length > PATH_MAX)) throw new TooComplexError("folder too deep");
     }
     if (name === "find" && findsProtected(cmd.slice(1), bases)) return true;
     if (stdin && mentioned && !READ_ONLY.has(name)) return true;
     if ([...exact(redirects), ...commandTargets(cmd)].some((w) => hits(w, bases))) return true;
+    if (check.splitsLists && INTO_DESTINATION.has(name) && exact(cmd.slice(1)).some((w) => hits(w, bases))) return true;
     if (!READ_ONLY.has(name) && (DOWNLOADS[name]?.(cmd.slice(1)) ?? exact(outputFiles(cmd))).some((w) => hits(w, bases))) return true;
     if (cmd.length && !READ_ONLY.has(name) && !TARGETED.has(name) && cmd.some((w) => names(w, bases))) return true;
-    if (
-      depth < MAX_DEPTH &&
-      innerCommands(cmd, redirects).some((inner) =>
-        readingsOf(inner).some((text) => writesOneOf(text, bases, check, depth + 1))
-      )
-    )
-      return true;
+    if (inside(innerCommands(cmd, redirects), bases)) return true;
   }
-  return false;
+  // Where a substitution stands is not known here, so it is read once for each folder.
+  const { inner, rest } = readNesting(command);
+  const nested = inner.flatMap(unescaped);
+  return seen.some((folder) => inside(nested, [folder]) || (rest !== null && inside(unescaped(rest), [folder], depth)));
 }
 
 const ARMORIQ_CLI = /(^|\/)armoriq(-dev)?(@[^/]*)?$|@armoriq\/sdk/;
@@ -1135,11 +1376,15 @@ const RUNNERS = new Set([...INTERPRETERS, "bunx", "npm", "pnpm", "yarn"]);
 /** `armoriq logout`, through npx, node, a wrapper or a nested shell. An argument the shell fills in counts. */
 export function signsOut(command) {
   charsRead = 0;
-  return readingsOf(command).some((text) => runsSignOut(text, 0));
+  const done = new Set();
+  return readingsOf(command).some((text) => runsSignOut(text, 0, done));
 }
 
-function runsSignOut(command, depth) {
-  spend(command.length * SPLIT_COST);
+function runsSignOut(command, depth, done) {
+  if (done.has(command)) return false;
+  done.add(command);
+  spend(command.length);
+  const inside = (inner, at = depth + 1) => anyInner(inner, at, (text) => runsSignOut(text, at, done));
   const { tokens, complete } = readTokens(command);
   const words = `${command} ${wordsOf(tokens).flatMap(endings).join(" ")}`;
   const named = /armoriq/.test(words) && /logout/.test(words);
@@ -1147,7 +1392,7 @@ function runsSignOut(command, depth) {
   const commands = simpleCommands(tokens);
   // A shell with no script argument reads its commands from a pipe or a here-string.
   if (named && commands.some(({ argv }) => SHELLS.has(path.basename(unwrap(argv).argv.at(-1) ?? "")))) return true;
-  return commands.some(({ argv, redirects }) => {
+  const runs = commands.some(({ argv, redirects }) => {
     const { argv: cmd, stdin } = unwrap(argv);
     if (named && hidesCommand(argv, cmd)) return true;
     const cli = cmd.findIndex((word) => ARMORIQ_CLI.test(word));
@@ -1155,25 +1400,34 @@ function runsSignOut(command, depth) {
       if (stdin || cmd.slice(cli + 1).some((word) => word === "logout" || /[$`]/.test(word))) return true;
     }
     if (/^[$`]/.test(cmd[0] ?? "") && cmd.includes("logout") && words.includes("armoriq")) return true;
-    return depth < MAX_DEPTH && innerCommands(cmd, redirects).some((inner) => readingsOf(inner).some((text) => runsSignOut(text, depth + 1)));
+    return inside(innerCommands(cmd, redirects));
   });
+  if (runs) return true;
+  const { inner, rest } = readNesting(command);
+  return inside(inner.flatMap(unescaped)) || (rest !== null && inside(unescaped(rest), depth));
 }
 
 export function invokesPolicyAdmin(command) {
   charsRead = 0;
-  return readingsOf(command).some((text) => runsPolicyAdmin(text, 0));
+  const done = new Set();
+  return readingsOf(command).some((text) => runsPolicyAdmin(text, 0, done));
 }
 
-function runsPolicyAdmin(command, depth) {
-  spend(command.length * SPLIT_COST);
+function runsPolicyAdmin(command, depth, done) {
+  if (done.has(command)) return false;
+  done.add(command);
+  spend(command.length);
+  const inside = (inner, at = depth + 1) => anyInner(inner, at, (text) => runsPolicyAdmin(text, at, done));
   const { tokens, complete } = readTokens(command);
   if (!complete && POLICY_ADMIN.test(command)) return true;
   const named = wordsOf(tokens).flatMap(endings).some((w) => POLICY_ADMIN.test(w));
-  return simpleCommands(tokens).some(({ argv, redirects }) => {
+  const runs = simpleCommands(tokens).some(({ argv, redirects }) => {
     const { argv: cmd } = unwrap(argv);
     const name = path.basename(cmd[0] ?? "");
     if (named && (hidesCommand(argv, cmd) || INTERPRETERS.has(name) || POLICY_ADMIN.test(name))) return true;
-    if (depth >= MAX_DEPTH) return false;
-    return innerCommands(cmd, redirects).some((inner) => readingsOf(inner).some((text) => runsPolicyAdmin(text, depth + 1)));
+    return inside(innerCommands(cmd, redirects));
   });
+  if (runs) return true;
+  const { inner, rest } = readNesting(command);
+  return inside(inner.flatMap(unescaped)) || (rest !== null && inside(unescaped(rest), depth));
 }
