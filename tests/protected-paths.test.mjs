@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { loadConfig } from "../plugins/armorcodex/scripts/lib/config.mjs";
@@ -9,6 +10,7 @@ import { shellPathOperands } from "../plugins/armorcodex/scripts/lib/shell-guard
 
 const home = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-home-"));
 const workDir = mkdtempSync(path.join(os.tmpdir(), "armorcodex-guard-work-"));
+const projectDir = path.join(home, "project");
 const savedHome = process.env.HOME;
 let config;
 
@@ -24,6 +26,7 @@ before(() => {
   assert.equal(config.dataDir, path.join(home, ".codex", "armorcodex"));
   mkdirSync(config.dataDir, { recursive: true });
   mkdirSync(path.join(home, ".armoriq"), { recursive: true });
+  mkdirSync(projectDir);
   writeFileSync(path.join(home, ".armoriq", "credentials.json"), "{}");
   mkdirSync(path.join(home, ".armoriq", "armorCodex", "scripts"), { recursive: true });
   writeFileSync(path.join(home, ".armoriq", "armorCodex", "package.json"), "{}");
@@ -41,7 +44,7 @@ async function toolDecision(tool_name, tool_input, cwd = workDir) {
   return out?.hookSpecificOutput?.permissionDecision ?? "allow";
 }
 
-const decision = (command) => toolDecision("Bash", { command });
+const decision = (command, cwd) => toolDecision("Bash", { command }, cwd);
 const data = () => config.dataDir;
 
 const patch = (header) => ({ command: `*** Begin Patch\n${header}\n+{}\n*** End Patch` });
@@ -198,7 +201,6 @@ test("the shell check is bounded and still answers at the size limit", async () 
     fill("{", "rm "),
     fill("(", "rm "),
     `echo a${" ".repeat(limit - 10)}b`,
-    fill("$("),
     fill("${"),
     fill("$(a) "),
     fill("xargs a;"),
@@ -214,6 +216,8 @@ test("the shell check is bounded and still answers at the size limit", async () 
 
   const deep = `cd ${"d/".repeat(1900)}; rm ${"b ".repeat(60_000)}`;
   assert.equal(await toolDecision("Bash", { command: deep }), "deny");
+
+  assert.equal(await toolDecision("Bash", { command: fill("$(") }), "deny");
 
   const end = `; rm ${data()}/policy.json`;
   assert.equal(await toolDecision("Bash", { command: `echo ${"x".repeat(limit - 5 - end.length)}${end}` }), "deny");
@@ -315,12 +319,51 @@ test("lines joined by a backslash and quotes in comments are read as a shell rea
     "cp /tmp/hooks.json ~/$'.codex\\0'x",
     'echo "`node scripts/armor-policy-commands.mjs`"',
     "echo a # don't\nnode scripts/armor-policy-commands.mjs\necho 'b'",
-    "rm ~/.codex/hooks.json\necho 'never closed"
+    "rm ~/.codex/hooks.json\necho 'never closed",
+    "cp a ~/.codex/hooks.json # note",
+    "cat <<EOF\nit's\nEOF\ncp a ~/.codex/hooks.json # note"
   ]) {
     assert.equal(await decision(command), "deny", command);
   }
   for (const command of ["cp a.txt \\\n  b.txt", "echo 'a\\\nb' > notes.txt", "echo a#b # it's fine", "cat <<EOF > notes.txt\nit's here\nEOF"]) {
     assert.equal(await decision(command), "allow", command);
+  }
+});
+
+test("a command inside another one is read at every level", async () => {
+  const nest = (command, levels) => (levels ? nest(`echo "$(${command})"`, levels - 1) : command);
+  for (const command of [
+    `echo "$(echo "'")"; rm -rf '..'`,
+    'echo "`echo "\'"`"; rm -rf \'..\'',
+    `echo "\${x:-it's}" "$(echo "a'")"; rm -rf '..'`,
+    `echo $'\\'' "$(echo "'")"; rm -rf '..'`,
+    `echo "$(echo a # it's\n)" "$(echo "'")"; rm -rf '..'`,
+    `echo "$(echo "'")"; find .. -name '*.json' -delete`,
+    "echo $(cat <(find .. -delete))",
+    "echo `bash -c 'rm -rf ..'`",
+    `echo "$(eval "(rm -rf ..)")"`,
+    `echo "$(case x in x) rm -rf ..;; esac)"`,
+    `${"a=$(case x in y) echo 1;; esac)\n".repeat(12)}b=$(case x in x) rm -rf ..;; esac)`,
+    "echo `echo \\`rm -rf ..\\``",
+    `cd ~/.codex; echo "$(eval "(rm -rf h*)")"`,
+    nest("rm -rf ..", 5),
+    nest("echo a", 12),
+    "cat <(cp a ~/{.codex,x}/hooks.json)",
+    "find ~ -delete ``",
+    'cd ~/.codex; echo "$(cat <(tee $f))"',
+    "find ~ -del${x}ete",
+    'echo "$(cat <(node scripts/armor-policy-commands.mjs))"'
+  ]) {
+    assert.equal(await decision(command, projectDir), "deny", command);
+  }
+  for (const command of [
+    `V="$(jq -r ".a" x.json)"; echo "it's $V" > notes.txt`,
+    `git commit -m "$(cat <<'E'\nit's "done"\nE\n)"`,
+    nest("git log -1 --format='%H'", 4),
+    "a=$(grep -c case a.txt); ".repeat(12),
+    'find . -name "$X" -print'
+  ]) {
+    assert.equal(await decision(command, projectDir), "allow", command);
   }
 });
 
@@ -567,6 +610,8 @@ test("a download that takes its name from the address is checked", async () => {
     "wget --tries 3 -qO x.tgz -- https://localhost/hooks.json",
     "wget -e use_proxy=yes https://localhost/x",
     "wget --config=x https://localhost/x",
+    "cd ~/.codex; wget --debug -U agent -O x.tgz https://localhost/hooks.json",
+    "cd ~/.codex; curl -s -- -O https://localhost/hooks.json",
     "curl -K cfg https://localhost/x",
     "curl -sS -w '%{http_code}' -o /dev/null https://localhost/x",
     "curl -fsSL -X POST -H 'Accept: x/y' -d '{\"a\":1}' https://localhost/x",
@@ -611,7 +656,110 @@ test("an apply_patch outside ArmorCodex files runs", async () => {
 });
 
 test("a variable target is not taken as a protected file when cwd is the home directory", async () => {
-  for (const command of ['rm -f "$tmpfile"', 'echo hi > "$LOG"', 'cp a.txt "$OUT"', 'mv "$f" "$f.bak"']) {
+  for (const command of [
+    'rm -f "$tmpfile"',
+    'echo hi > "$LOG"',
+    'cp a.txt "$OUT"',
+    'mv "$f" "$f.bak"',
+    'for f in *; do rm -r "$f"; done',
+    "x=node_modules; rm -rf $x",
+    'ls ~/.codex; echo hi > "$out/log.txt"',
+    'grep -E ".*" a.txt; rm -f "$tmpfile"',
+    'git commit -m "docs: mention .codex folder" && rm "$tmpfile"',
+    'ls ~/.*; rm -rf "$tmpfile"',
+    'tmp=$(mktemp -d); git commit -m "mention .codex"; rm -rf "$tmp"',
+    'git ls-files | while read f; do rm "$f"; done',
+    "x=$y; y=$x; rm $x",
+    'clean() { rm -rf "$1"; }; clean dist; ls .codex',
+    'function clean { ls "$(echo .codex)"; rm "$1"; }; clean dist',
+    'git commit -m "mention .codex"; rm -rf "$1"',
+    'set -euo pipefail; ls .codex; rm -rf "$1"',
+    'set -e\nset -o pipefail\nls .codex\nrm -rf "$1"',
+    'rm $(grep -l "/*" a.c)'
+  ]) {
     assert.equal(await toolDecision("Bash", { command }, home), "allow", command);
   }
+});
+
+test("a variable is read as what the command puts in it", async () => {
+  for (const command of [
+    "x=.codex; rm -rf $x",
+    'x=.co"d"ex; mv ${x} old',
+    "x=.cod*; rm -rf $x",
+    'for x in .npm .codex; do rm -rf "$x"; done',
+    "rm -rf $(echo .codex)",
+    "rm -rf `echo .codex`",
+    "rm -rf ${y:-.codex}",
+    "x=.codex; cp hooks.json $x",
+    "sh -c 'x=.codex; rm -rf $x'",
+    "x=.codex; y=$x; rm -rf $y",
+    'x="$(echo .codex)"; rm -rf "$x"',
+    "read x <<< .codex; rm -rf $x",
+    'set -- .codex; rm -rf "$@"',
+    "x=(.npm .codex); rm -rf ${x[1]}",
+    "rm -rf $(echo .cod*)",
+    "rm -rf $(echo .??*)",
+    "x[0]=.codex; rm -rf ${x[0]}",
+    ": ${x:=.codex}; rm -rf $x",
+    'clean() { d=$1; rm -rf "$d"; }; clean .codex',
+    'function clean { rm -rf "$1"; }; if true; then clean "$(echo .codex)"; fi',
+    'x=.codex; clean() { rm -rf "$@"; }; clean $x',
+    'clean() { rm -rf "${@}"; }; clean .cod*',
+    `sh -c 'rm -rf "$1"' _ "$(echo .codex)"`,
+    "set -- $(echo .codex); rm -rf $1",
+    "set -f $(echo .codex); rm -rf $1",
+    'clean-up() { rm -rf "$1"; }; ("clean-up" "$(echo .codex)")',
+    'clean() { rm -rf "$1"; }; x="$(clean "$(echo .codex)")"',
+    "printf -v x .codex; rm -rf $x",
+    "for x in .cod*; do y=$x; rm -rf ~/$y; done",
+    "x+=$(echo .codex); rm -rf $x",
+    "x=.codex; rm -rf ${y:-$x}"
+  ]) {
+    assert.equal(await decision(command, home), "deny", command);
+  }
+  for (const command of ["x=.codex; rm -rf ~/$x", 'x="$HOME/.codex"; rm -rf "$x"', "pushd; rm -rf .codex"]) {
+    assert.equal(await decision(command, projectDir), "deny", command);
+  }
+  for (const command of [
+    "x=dist; rm -rf ~/project/$x",
+    'git commit -m "strip /* comments */" && rm "$tmpfile"',
+    'cat > a.css <<EOF\n/* header */\nEOF\nmv "$tmpfile" a.css'
+  ]) {
+    assert.equal(await decision(command, projectDir), "allow", command);
+  }
+});
+
+test("a check stays within its limits of time and memory", () => {
+  const script = `
+    import { TooComplexError, shellPathOperands, writesProtectedPath } from ${JSON.stringify(new URL("../plugins/armorcodex/scripts/lib/shell-guard.mjs", import.meta.url).href)};
+    const kept = ${JSON.stringify(`${home}/.codex/hooks.json`)};
+    const long = (start, unit, length = 1_500_000) => start + unit.repeat(length / unit.length);
+    const answer = (check) => {
+      try {
+        return check();
+      } catch (error) {
+        if (!(error instanceof TooComplexError)) throw error;
+        return "complex";
+      }
+    };
+    const steps = Array.from({ length: 8 }, (_, i) => "cd a" + i + " || cd b" + i + "; ").join("");
+    const range = "echo {100000000000000000..100000000000000016}";
+    const commands = [
+      range, "rm " + kept + "; " + range, long("echo", " ") + '"', long("cat ", "<("), long("rm ", "["), long("find . ", "\${", 300_000), long("cd ", "-L "),
+      steps + "rm " + "a* ".repeat(1300), long("x=.codex; rm ", "$x ", 120_000), long("rm $x ", "x=(", 600_000),
+      Array.from({ length: 4600 }, (_, i) => "x=.codex/" + i).join(" ") + "; tee \${a" + "$x".repeat(32_000) + "}",
+      Array.from({ length: 2300 }, (_, i) => "x=.codex/" + i).join(" ") + Array.from({ length: 4000 }, (_, i) => " v" + i + "=$x").join("") + "; tee " + Array.from({ length: 4000 }, (_, i) => "$v" + i).join(" "),
+      long("tee $f; ", "a[;", 450_000), long("tee $f; ", "set -o ", 450_000), long("tee $f; ", "set -e -", 450_000), long('tee $f; echo "', "\${a=", 600_000), 'echo "' + "\${".repeat(20_000) + "\\x60".repeat(90_000), "curl -O -- " + "n{1..64} ".repeat(14_000)
+    ];
+    const answers = commands.map((command) => answer(() => writesProtectedPath(command, "/work", [kept])));
+    for (const command of commands) answer(() => shellPathOperands(command));
+    process.stdout.write(JSON.stringify(answers.slice(0, 3)));`;
+  const { stdout, signal, stderr } = spawnSync(process.execPath, ["--max-old-space-size=1000", "--input-type=module", "-e", script], {
+    env: { PATH: process.env.PATH, HOME: home },
+    timeout: 25_000,
+    encoding: "utf8"
+  });
+  assert.equal(signal, null, stderr);
+  assert.equal(stderr, "");
+  assert.deepEqual(JSON.parse(stdout), [false, true, false]);
 });
